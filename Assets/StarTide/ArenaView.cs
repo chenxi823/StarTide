@@ -34,6 +34,7 @@ namespace Tide
         readonly Texture2D _dotTex, _shardTex, _shieldIconTex, _bulletsIconTex;
         readonly Texture2D _reticle, _lens;
 
+        readonly GuiSprites _sprites;
         readonly ParticleTrails _particles = new ParticleTrails();
         internal readonly BattleEffects Effects = new BattleEffects();
         readonly float[] _dispShieldA = { 1f, 1f, 1f, 1f };
@@ -81,6 +82,8 @@ namespace Tide
             _shardTex = MakeShard(48, 24);
             _shieldIconTex = MakeShieldIcon(36);
             _bulletsIconTex = MakeBulletsIcon(36);
+            _sprites = new GuiSprites(_shieldTex, _filaments, _reticle, _lens, _disc, _orbRim, _orbSpecks,
+                _glowTex, _shockTex, _dotTex, _shardTex, _shieldIconTex, _bulletsIconTex);
         }
 
         internal void SampleParticles(Battle battle)
@@ -111,6 +114,7 @@ namespace Tide
 
             Matrix4x4 prevMatrix = GUI.matrix;
             Color prevColor = GUI.color;
+            _sprites.SetArena(prevMatrix);
             GUI.BeginGroup(new Rect(OriginX, 0f, Size, Size));
             Matrix4x4 groupMatrix = GUI.matrix;
             try
@@ -131,6 +135,7 @@ namespace Tide
                 DrawBases(battle, t, dt, reset, groupMatrix);
                 DrawOrbs(battle,groupMatrix);
                 DrawImpacts(battle, groupMatrix);
+                _sprites.Flush();
             }
             finally
             {
@@ -383,13 +388,16 @@ namespace Tide
             float gap = 2f;
             float totalW = iconSz + gap + textW;
             float x0 = Mathf.Clamp(cx - totalW * 0.5f, 3f, Size - totalW - 3f);
+            if (TideGame.MobileUI)
+                DrawCentered(_glowTex, x0 + totalW * .5f, cy, (totalW + 8f) * 2.6f, 32f, new Color(.01f,.025f,.06f,.82f*alpha));
             DrawTex(new Rect(x0, cy - iconSz * 0.5f, iconSz, iconSz), icon, WithA(tint,alpha));
             DrawValue(new Rect(x0 + iconSz + gap - 1f, cy - 9f, textW + 4f, 18f), text, style, alpha);
         }
 
-        static void DrawValue(Rect r, string text, GUIStyle style, float alpha)
+        void DrawValue(Rect r, string text, GUIStyle style, float alpha)
         {
             GUI.color = new Color(1f, 1f, 1f, alpha);
+            _sprites.Flush();
             GUI.Label(r, text, style);
             GUI.Label(new Rect(r.x+.32f, r.y, r.width, r.height), text, style);
         }
@@ -398,15 +406,16 @@ namespace Tide
         {
             if (_shieldStyle != null) return;
             _shieldStyle = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleLeft, fontStyle = FontStyle.Bold, fontSize = 10, padding = new RectOffset(), margin = new RectOffset(), clipping = TextClipping.Overflow, normal = { textColor = Color.white } };
-            _ammoStyle = new GUIStyle(_shieldStyle) { fontSize = 10 };
+            if (TideGame.MobileUI) _shieldStyle.fontSize = 11;
+            _ammoStyle = new GUIStyle(_shieldStyle);
             _defenseAmmoStyle = new GUIStyle(_ammoStyle) { normal = { textColor = DefenseGold } };
             _orbStyle = new GUIStyle(_shieldStyle) { alignment = TextAnchor.MiddleCenter, fontSize = 14 };
         }
 
-        static void DrawCentered(Texture2D tex, float cx, float cy, float w, float h, Color c) =>
+        void DrawCentered(Texture2D tex, float cx, float cy, float w, float h, Color c) =>
             DrawTex(new Rect(cx - w * 0.5f, cy - h * 0.5f, w, h), tex, c);
 
-        static void DrawTex(Rect r, Texture2D tex, Color c) { GUI.color = c; GUI.DrawTexture(r, tex, ScaleMode.StretchToFill, true); }
+        void DrawTex(Rect r, Texture2D tex, Color c) { GUI.color = c; _sprites.Draw(r, tex); }
         static Color WithA(Color c, float a) => new Color(c.r, c.g, c.b, a);
         static float Hash(int n) { float s = Mathf.Sin(n * 12.9898f) * 43758.5453f; return s - Mathf.Floor(s); }
         static float Smooth(float e0, float e1, float x) { float t = Mathf.Clamp01((x - e0) / (e1 - e0)); return t * t * (3f - 2f * t); }
@@ -429,6 +438,7 @@ namespace Tide
         {
             if (_disposed) return;
             _disposed = true;
+            _sprites.Dispose();
             _particles.Dispose();
             Kill(_shieldTex); Kill(_filaments); Kill(_disc); Kill(_orbRim); Kill(_orbSpecks);
             Kill(_glowTex); Kill(_shockTex); Kill(_dotTex); Kill(_shardTex);
@@ -455,7 +465,7 @@ namespace Tide
                     px[row + x] = fn((x + 0.5f) / w, v);
             }
             tex.SetPixels32(px);
-            tex.Apply(false, true);
+            tex.Apply(false, !StarFluid.SoftwareRaster);
             return tex;
         }
 

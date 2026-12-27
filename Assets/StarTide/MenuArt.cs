@@ -174,6 +174,18 @@ namespace Tide
                     float pulse = .5f+.5f*Mathf.Sin(clock*(.68f+.11f*(i%8))+i*3.72f);
                     Spark(px,py,1.2f+i%5,Fade(i%4==0?Gold:Pearl,.74f*pulse*pulse));
                 }
+                if (MobileUI && _page == Page.Launch)
+                {
+                    // The first GLES draw can take time to compile on the device.
+                    // Leave a legible frame on screen while the board is prepared.
+                    Box(bounds, Fade(Ink, .78f));
+                    float x0 = RefW * .5f;
+                    for (int i = 0; i < SideColors.Length; i++)
+                        Spark(x0 + (i - 1.5f) * 21, 215, 7, SideColors[i]);
+                    Word(new Rect(x0 - 120, 229, 240, 34), "正在进入战场", 20, Pearl, true);
+                    Box(new Rect(x0 - 86, 272, 172, 1), Fade(Gold, .72f));
+                    return;
+                }
                 if (_page == Page.Title || _page == Page.Launch)
                 {
                     DrawTitle(clock);
@@ -184,7 +196,11 @@ namespace Tide
             }
             Box(bounds, new Color(.002f,.013f,.042f,_battle == null?.49f:.71f));
             if (_page == Page.Lab) { DrawLab(); return; }
+            Matrix4x4 ui = GUI.matrix;
+            if (ScaledDialog)
+                GUI.matrix = ui * Matrix4x4.TRS(DialogCenter * (1 - DialogScale), Quaternion.identity, new Vector3(DialogScale, DialogScale, 1));
             DrawDialog();
+            GUI.matrix = ui;
         }
 
         private void DrawNowPlaying(float scale, float offX, float offY, string title, float age)
@@ -196,6 +212,19 @@ namespace Tide
             float x = 10f - offX / scale - 8f * (1f - enter);
             float y = 6f - offY / scale;
             float width = 80f + 11.5f * title.Length;
+            if (MobileUI)
+            {
+                x = (RefW - width) * .5f;
+                y = 7f;
+                if (_page == Page.Match)
+                {
+                    if (!_hudVisible) return;
+                    MatchViewport(out _, out Vector2 origin);
+                    x = ShowingResults ? 10f : origin.x + 8f;
+                    if (LabPlaying && !ShowingResults) y = 30f;
+                }
+                x -= 8f * (1 - enter);
+            }
             Color saved = GUI.color;
             Box(new Rect(x, y + 1, width, 21), Fade(Color.black, .45f * alpha), _rail);
             Box(new Rect(x, y, width, 21), Fade(Color.white, alpha), _rail);
@@ -214,26 +243,45 @@ namespace Tide
         {
             if (_logo)
             {
-                Box(new Rect(24,32,293,293f*_logo.height/_logo.width),Color.white,_logo);
+                float logoY = MobileUI ? 8 : 32;
+                Box(new Rect(24,logoY,293,293f*_logo.height/_logo.width),Color.white,_logo);
                 float flicker = Mathf.Pow(Mathf.Max(0,Mathf.Cos(clock*1.65f)),14f);
-                Spark(175,65,14+flicker*17,Fade(Gold,.44f+flicker*.54f));
+                Spark(175,logoY + 33,14+flicker*17,Fade(Gold,.44f+flicker*.54f));
             }
             else Word(new Rect(30,45,270,110),"星噬",58,Pearl,true);
             for (int i=0;i<TitleLabels.Length;i++)
                 RailButton(Row(i),TitleLabels[i],_selection==i, true);
-            bool hover = FullButton.Contains(_pointer);
-            Box(FullButton,new Color(.02f,.055f,.105f,.93f));
-            Box(MuteButton,new Color(.02f,.055f,.105f,.93f));
-            Word(FullButton,Screen.fullScreen?"切换窗口   F11":"切换全屏   F11",9.4f,hover?Gold:Pearl);
             Color bars = MuteButton.Contains(_pointer)?Gold:Pearl;
+            if (MobileUI)
+            {
+                Rect b = MuteButton;
+                Box(b,Color.white,_rail);
+                DrawSoundBars(b.x + 26, b.center.y, bars, 1.5f);
+                Word(new Rect(b.x + 40, b.y, 54, b.height), _muted ? "已静音" : "声音", 13.5f, bars, true);
+                Rect version = new Rect(771,442,61,24);
+                Box(version,Fade(Color.white,.91f),_rail);
+                Word(version,"v" + Application.version,11f,Pearl);
+            }
+            else
+            {
+                bool hover = FullButton.Contains(_pointer);
+                Box(FullButton,new Color(.02f,.055f,.105f,.93f));
+                Box(MuteButton,new Color(.02f,.055f,.105f,.93f));
+                Word(FullButton,Screen.fullScreen?"切换窗口   F11":"切换全屏   F11",9.4f,hover?Gold:Pearl);
+                DrawSoundBars(725,26,bars,1f);
+                Word(new Rect(19,444,218,21),"↑ ↓   选择       Enter   确认       Esc   退出",8.8f,Pearl,false,TextAnchor.MiddleLeft);
+                Word(new Rect(728,444,103,21),"v" + Application.version,9.2f,Pearl,false,TextAnchor.MiddleRight);
+            }
+        }
+
+        private void DrawSoundBars(float x, float y, Color bars, float scale)
+        {
             for(int i=0;i<4;i++)
             {
-                float h = _muted?2:6+4*Mathf.Sin(clock*4+i*2);
-                Box(new Rect(719+i*3.45f,26-h*.5f,1.7f,h),bars);
+                float h = scale * (_muted ? 2 : 6 + 4 * Mathf.Sin(Time.unscaledTime * 4 + i * 2));
+                Box(new Rect(x + (i*3.45f - 6)*scale, y - h*.5f, 1.7f*scale, h),bars);
             }
-            if (_muted) Stroke(718,32,18,-45,1.3f,Gold);
-            Word(new Rect(19,444,218,21),"↑ ↓   选择       Enter   确认       Esc   退出",8.8f,Pearl,false,TextAnchor.MiddleLeft);
-            Word(new Rect(728,444,103,21),"v" + Application.version,9.2f,Pearl,false,TextAnchor.MiddleRight);
+            if (_muted) Stroke(x - 7*scale, y + 6*scale, 18*scale, -45, 1.3f*scale, Gold);
         }
 
         private void RailButton(Rect r, string label, bool active, bool spread=false)
@@ -243,7 +291,7 @@ namespace Tide
             Box(new Rect(r.x+1,r.y+2,r.width,r.height),Fade(Color.black,.38f),_rail);
             Box(r,Color.white, active?_litRail:_rail);
             Color face = active ? Ink : Pearl;
-            Word(r,label,spread?14.8f:13.2f,face,true);
+            Word(r,label,spread ? (MobileUI ? 17f : 14.8f) : 13.2f,face,true);
             if (active)
             {
                 float d = 23f+1.3f*Mathf.Sin(Time.unscaledTime*3.4f);
@@ -259,7 +307,7 @@ namespace Tide
         }
         private void DrawDialog()
         {
-            bool confirm = _page == Page.Quit || _page == Page.Leave;
+            bool confirm = ConfirmDialog;
             float top = confirm ? 148 : 76, height = confirm ? 184 : 328;
             var r = new Rect(222,top,408,height);
             Box(new Rect(219,top+3,414,height+2),new Color(0,0,0,.32f));
@@ -272,28 +320,41 @@ namespace Tide
             string heading = _page switch {
                 Page.Pause => "游戏暂停", Page.Settings => "游戏设置",
                 Page.Guide => _battle?.lab != null ? "标准玩法" : "玩法说明",
-                Page.Teams => "选择阵营", Page.Leave => "返回主菜单", _ => "退出游戏"
+                Page.Teams => "选择阵营", Page.Leave => "返回主菜单",
+                Page.Replay => "重新开始", Page.NewSeed => "开启新局", _ => "退出游戏"
             };
             Word(new Rect(236,top+18,380,36),heading,21,Pearl,true);
             Stroke(284,top+37,65,0,.6f,Fade(Gold,.48f));
             Stroke(503,top+37,65,0,.6f,Fade(Gold,.48f));
             if (confirm)
             {
-                Word(new Rect(226,top+61,400,23),_page == Page.Quit?"确定退出《星噬》吗？":"当前对局将结束，确定返回主菜单吗？",12,Mist);
-                RailButton(Row(0),_page==Page.Quit?"退出游戏":"确认返回",_selection==0);
+                string question = _page switch {
+                    Page.Replay => "当前对局将结束，使用相同种子重新开始吗？",
+                    Page.NewSeed => "当前对局将结束，换一个随机种子开始新局吗？",
+                    Page.Leave => "当前对局将结束，确定返回主菜单吗？",
+                    _ => "确定退出《星噬》吗？"
+                };
+                string action = _page switch {
+                    Page.Replay => "确认重开", Page.NewSeed => "开启新局",
+                    Page.Leave => "确认返回", _ => "退出游戏"
+                };
+                Word(new Rect(226,top+61,400,23),question,12,Mist);
+                RailButton(Row(0),action,_selection==0);
                 RailButton(Row(1),"取消",_selection==1);
                 return;
             }
 
             Color close = BackButton.Contains(_pointer)?Gold:Mist;
-            Stroke(604,92,13,45,1.2f,close);
-            Stroke(604,101,13,-45,1.2f,close);
+            float cross = MobileUI ? 6f : 4.5f;
+            Vector2 anchor = BackButton.center;
+            Stroke(anchor.x - cross, anchor.y - cross, cross*2.83f,45,1.4f,close);
+            Stroke(anchor.x - cross, anchor.y + cross, cross*2.83f,-45,1.4f,close);
             switch (_page)
             {
                 case Page.Pause:
                     Word(new Rect(236,129,380,20),(LabPlaying?"宇宙实验室    /    ":"")+(_player < 0?"自动观战":Sides[_player]+"指挥官")+"     /     种子 "+_seed,10,Mist);
                     for(int i=0;i<Rows;i++) RailButton(Row(i),PauseLabels[i],_selection==i);
-                    Word(new Rect(236,361,380,21),"空格  继续游戏       F11  切换全屏",9.5f,Mist);
+                    Word(new Rect(236,361,380,21),MobileUI ? "轻点倍速切换速度，隐藏操作栏后轻点左侧弹珠区恢复" : "空格  继续游戏       F11  切换全屏",9.5f,Mist);
                     break;
                 case Page.Teams:
                     Word(new Rect(236,136,380,22),"选择一座炮台，守住最后一片星域",12,Mist);
@@ -309,8 +370,8 @@ namespace Tide
                         Box(new Rect(tile.center.x-d*.5f,tile.y+41-d*.5f,d,d),Color.white,_gems[i]);
                         Word(new Rect(tile.x,tile.y+73,tile.width,24),Sides[i],14,active?Pearl:c,true);
                     }
-                    Word(new Rect(222,319,408,23),"移动鼠标瞄准，左键锁定敌方炮台，右键解除",11,Pearl);
-                    Word(new Rect(222,357,408,21),"点击阵营出战     /     ← →  选择      Enter  确认",9.6f,Gold);
+                    Word(new Rect(222,319,408,23),MobileUI ? "在右侧战场按住拖动瞄准，松手自动扫射" : "移动鼠标瞄准，左键锁定敌方炮台，右键解除",11,Pearl);
+                    Word(new Rect(222,357,408,21),MobileUI ? "轻点敌方炮台锁定，再点该炮台或空地解除" : "点击阵营出战     /     ← →  选择      Enter  确认",MobileUI ? 11f : 9.6f,Gold);
                     break;
                 case Page.Guide:
                     GuideLine(124,"01   狙击","开场齐射炸出 144 枚碎片，只占地不伤盾。\n飞过一条对角线后开始衰减，两条时伤害减半，三条消散。");
@@ -318,7 +379,9 @@ namespace Tide
                     GuideLine(192,"03   机枪","近防时转速为平时的 20 倍，伤害和耗弹为 3 倍。\n优先攻击大球，范围为护盾半径的 2.5 倍，其余 2 倍。");
                     GuideLine(226,"04   升级","全图占满后，每秒生成 50 个光点。竖条显示充能百分比。\n核心每吸收 6000 个升一级，左侧增加一颗同色弹珠。");
                     GuideLine(260,"05   复活","每方首次阵亡 2 秒后复活，弹药保留，弹珠重发。\n护盾为重置前球值总和的一半，再次阵亡即淘汰。");
-                    GuideLine(294,"06   操作","战场内移动鼠标瞄准，左键锁定敌方，右键解锁。\n移出战场可自动射击。按 1 至 4 调速，Esc 暂停。");
+                    GuideLine(294,"06   操作",MobileUI
+                        ? "按住战场拖动瞄准，松手自动扫射。轻点敌方炮台锁定。\n再点该炮台或空地解除。左侧可暂停、调速和重开。"
+                        : "战场内移动鼠标瞄准，左键锁定敌方，右键解锁。\n移出战场可自动射击。按 1 至 4 调速，Esc 暂停。");
                     RailButton(Row(0),"返回",true);
                     if (_battle?.lab != null)
                         Word(new Rect(230,372,392,20),"本局使用宇宙实验室设置，实际规则以所选方案为准",9.5f,Gold);
@@ -330,7 +393,7 @@ namespace Tide
                         bool active=_selection==i;
                         Color c=active?Gold:Pearl;
                         Box(b,Fade(active?Gold:Mist,active?.12f:.055f));
-                        Word(new Rect(b.x+14,b.y,98,b.height),OptionLabels[i],12,c,active,TextAnchor.MiddleLeft);
+                        Word(new Rect(b.x+14,b.y,98,b.height),MobileUI && i == 0 ? "声音开关" : OptionLabels[i],12,c,active,TextAnchor.MiddleLeft);
                         Arrow(b.x+167,b.center.y,-1,c);
                         Arrow(b.xMax-15,b.center.y,1,c);
                         if(i==1 || i==2)
@@ -341,13 +404,14 @@ namespace Tide
                         }
                         else
                         {
-                            string value = i == 0 ? (Screen.fullScreen ? "无边框全屏" : "窗口模式")
+                            string value = i == 0 ? (MobileUI ? (_muted ? "已静音" : "已开启") : (Screen.fullScreen ? "无边框全屏" : "窗口模式"))
                                 : i == 3 ? Rates[_startSpeed] : ParticleLabels[_particles];
                             Word(new Rect(b.x+175,b.y,122,b.height),value,11.6f,c);
                         }
                     }
                     RailButton(Row(OptionLabels.Length),"完成",_selection==OptionLabels.Length);
-                    Word(new Rect(230,372,392,20),_muted?"当前已静音     M  恢复声音":"← →  调整      M  静音      设置自动保存",9.5f,Mist);
+                    Word(new Rect(230,372,392,20),MobileUI ? "点箭头调整或拖动音量条，设置自动保存" :
+                         _muted?"当前已静音     M  恢复声音":"← →  调整      M  静音      设置自动保存",9.5f,Mist);
                     break;
             }
         }
@@ -365,7 +429,7 @@ namespace Tide
                 var b = ReportButton(i);
                 bool lit = b.Contains(_pointer) || i == CurrentReport;
                 Box(b, Color.white, lit ? _litRail : _rail);
-                Word(b, ReportActions[i], 10.8f, lit ? Ink : Pearl, true);
+                Word(b, ReportActions[i], MobileUI ? 14f : 10.8f, lit ? Ink : Pearl, true);
                 if (i == CurrentReport)
                 {
                     float progress = (_resultsElapsed % Results.PageDuration) / Results.PageDuration;
@@ -389,14 +453,16 @@ namespace Tide
                 {
                     var point = ArenaView.ToCanvas(target.Value);
                     bool locked=_focusTarget >= 0 && !home.defenseAim.HasValue;
-                    float radius=locked?25+1.8f*Mathf.Sin(Time.unscaledTime*4):8;
+                    // Keep lock brackets outside the shield and ammo labels.
+                    float radius=locked?(MobileUI ? 47 : 25)+1.8f*Mathf.Sin(Time.unscaledTime*4):8;
                     for (int i=0;i<4;i++)
                     {
                         float a = i*90 + (locked?45:0);
                         float x = point.x + radius*Mathf.Cos(a*Mathf.Deg2Rad);
                         float y = point.y + radius*Mathf.Sin(a*Mathf.Deg2Rad);
-                        Stroke(x,y,locked?8:4,a+140,1.1f,locked?Gold:Pearl);
-                        Stroke(x,y,locked?8:4,a-140,1.1f,locked?Gold:Pearl);
+                        float width=locked && MobileUI ? 1.8f : 1.1f;
+                        Stroke(x,y,locked?8:4,a+140,width,locked?Gold:Pearl);
+                        Stroke(x,y,locked?8:4,a-140,width,locked?Gold:Pearl);
                     }
                 }
             }
@@ -404,11 +470,12 @@ namespace Tide
             {
                 string caption = home.Reviving ? Sides[_player]+"复活中   ·   弹药保留" :
                     !home.alive ? Sides[_player]+"已淘汰   ·   继续观战" :
-                    _focusTarget>=0 ? "已锁定"+Sides[_focusTarget]+"   ·   右键解除" :
-                    Sides[_player]+"   ·   移动瞄准   /   左键锁定炮台";
-                var band = new Rect(ArenaView.OriginX + ArenaView.Size/2 - 90,8,180,20);
+                    _focusTarget>=0 ? "已锁定"+Sides[_focusTarget] + (MobileUI ? "   ·   点空地解除" : "   ·   右键解除") :
+                    Sides[_player] + (MobileUI ? "   ·   拖动瞄准   /   轻点炮台锁定" : "   ·   移动瞄准   /   左键锁定炮台");
+                float width = MobileUI ? 230 : 180;
+                var band = new Rect(ArenaView.OriginX + (ArenaView.Size - width)/2,8,width,MobileUI ? 25 : 20);
                 Box(band, new Color(.01f,.035f,.085f,.89f),_rail);
-                Word(band,caption,9.2f,Pearl);
+                Word(band,caption,MobileUI ? 11.4f : 9.2f,Pearl);
             }
         }
     }

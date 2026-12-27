@@ -8,10 +8,11 @@ using UnityEngine;
 
 public static class TideBuild
 {
-    private const string OutputPath = "Builds/StarTide/StarTide.exe";
-
     [MenuItem("StarTide/Build Windows")]
     public static void QueueBuild() => EditorApplication.delayCall += Windows;
+
+    [MenuItem("StarTide/Build Android APK")]
+    public static void QueueAndroid() => EditorApplication.delayCall += Android;
 
     [MenuItem("StarTide/Close QA", true)]
     public static bool IsBatch() => Application.isBatchMode;
@@ -22,8 +23,23 @@ public static class TideBuild
         if (Application.isBatchMode) EditorApplication.delayCall += () => EditorApplication.Exit(0);
     }
 
-    public static void Windows()
+    public static void Windows() => Build(BuildTarget.StandaloneWindows64, "Builds/StarTide/StarTide.exe");
+
+    // Keep the installed desktop build intact while testing phone UI on a PC.
+    public static void MobilePreview() => Build(BuildTarget.StandaloneWindows64, "Builds/AndroidQA/StarTide.exe");
+
+    public static void Android() => Build(BuildTarget.Android, "Builds/Android/StarTide.apk");
+
+    private static void Build(BuildTarget target, string outputPath)
     {
+        bool android = target == BuildTarget.Android;
+        BuildTargetGroup group = android ? BuildTargetGroup.Android : BuildTargetGroup.Standalone;
+        var named = android ? NamedBuildTarget.Android : NamedBuildTarget.Standalone;
+        var backend = android ? ScriptingImplementation.IL2CPP : ScriptingImplementation.Mono2x;
+        string label = android ? "Android IL2CPP" : "Windows x64 Mono";
+        if (!BuildPipeline.IsBuildTargetSupported(group, target))
+            throw new InvalidOperationException($"Install {target} build support for Unity {Application.unityVersion}.");
+
         string[] scenes = EditorBuildSettings.scenes
             .Where(scene => scene.enabled && !string.IsNullOrWhiteSpace(scene.path))
             .Select(scene => scene.path)
@@ -44,24 +60,27 @@ public static class TideBuild
             }
         }
 
-        if (EditorUserBuildSettings.activeBuildTarget != BuildTarget.StandaloneWindows64)
+        if (EditorUserBuildSettings.activeBuildTarget != target)
         {
-            bool switched = EditorUserBuildSettings.SwitchActiveBuildTarget(
-                BuildTargetGroup.Standalone,
-                BuildTarget.StandaloneWindows64);
-            if (!switched)
-            {
-                throw new InvalidOperationException(
-                    "Failed to switch active build target to StandaloneWindows64.");
-            }
+            if (Application.isBatchMode)
+                throw new InvalidOperationException($"Launch Unity with -buildTarget {(android ? "Android" : "Win64")}.");
+            if (!EditorUserBuildSettings.SwitchActiveBuildTarget(group, target))
+                throw new InvalidOperationException($"Failed to switch active build target to {target}.");
         }
 
-        if (PlayerSettings.GetScriptingBackend(NamedBuildTarget.Standalone) != ScriptingImplementation.Mono2x)
+        if (PlayerSettings.GetScriptingBackend(named) != backend)
+            PlayerSettings.SetScriptingBackend(named, backend);
+        if (android)
         {
-            PlayerSettings.SetScriptingBackend(NamedBuildTarget.Standalone, ScriptingImplementation.Mono2x);
+            EditorUserBuildSettings.buildAppBundle = false;
+            EditorUserBuildSettings.exportAsGoogleAndroidProject = false;
+            PlayerSettings.Android.buildApkPerCpuArchitecture = false;
+            PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64 | AndroidArchitecture.ARMv7;
+            if (!File.Exists("Assets/Resources/StarTideSC.ttf"))
+                throw new FileNotFoundException("Missing bundled Chinese UI font.");
         }
 
-        string outputDir = Path.GetDirectoryName(OutputPath);
+        string outputDir = Path.GetDirectoryName(outputPath);
         if (!string.IsNullOrEmpty(outputDir))
         {
             Directory.CreateDirectory(outputDir);
@@ -70,9 +89,9 @@ public static class TideBuild
         BuildPlayerOptions buildOptions = new BuildPlayerOptions
         {
             scenes = scenes,
-            locationPathName = OutputPath,
-            targetGroup = BuildTargetGroup.Standalone,
-            target = BuildTarget.StandaloneWindows64,
+            locationPathName = outputPath,
+            targetGroup = group,
+            target = target,
             options = BuildOptions.None
         };
 
@@ -86,20 +105,20 @@ public static class TideBuild
         if (summary.result != BuildResult.Succeeded)
         {
             throw new InvalidOperationException(
-                $"Windows x64 Mono build failed: result={summary.result}, " +
+                $"{label} build failed: result={summary.result}, " +
                 $"totalErrors={summary.totalErrors}, totalWarnings={summary.totalWarnings}, " +
                 $"outputPath='{summary.outputPath}'.");
         }
 
-        if (!File.Exists(OutputPath))
+        if (!File.Exists(outputPath))
         {
             throw new FileNotFoundException(
-                $"Build reported Succeeded, but output executable is missing at '{OutputPath}'.",
-                OutputPath);
+                $"Build reported Succeeded, but output is missing at '{outputPath}'.",
+                outputPath);
         }
 
         Debug.Log(
-            $"Windows x64 Mono build succeeded: outputPath='{summary.outputPath}', " +
+            $"{label} build succeeded: outputPath='{summary.outputPath}', " +
             $"totalSize={summary.totalSize} bytes, totalTime={summary.totalTime}, " +
             $"totalWarnings={summary.totalWarnings}.");
     }

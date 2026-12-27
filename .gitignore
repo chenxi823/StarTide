@@ -22,6 +22,14 @@ sysinfo.txt
 /[Bb]uilds/
 *.apk
 *.aab
+*.keystore
+*.jks
+*.p12
+*.pfx
+**/local.properties
+**/keystore.properties
+*_BurstDebugInformation_DoNotShip/
+*_BackUpThisFolder_ButDontShipItWithYourGame/
 *.unitypackage
 *.app
 
@@ -33,8 +41,14 @@ sysinfo.txt
 # Local trailer projects, footage and render caches
 /promo/
 /Trailer60/
+/lab-film/
+/startide-film/
 /.ops/*
 !/.ops/build.ps1
+!/.ops/check-apk.ps1
+!/.ops/subset-ui-font.py
+!/.ops/test-mobile.ps1
+!/.ops/test-emulator.ps1
 !/.ops/play.ps1
 !/.ops/radar.ps1
 !/.ops/test-front.ps1

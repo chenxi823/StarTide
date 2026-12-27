@@ -1,7 +1,9 @@
+#if UNITY_STANDALONE
 using System;
 using System.Collections;
 using System.Globalization;
 using System.IO;
+using Unity.Collections;
 using UnityEngine;
 
 namespace Tide
@@ -12,14 +14,57 @@ namespace Tide
         internal static int draws;
         private static bool failed;
         internal static bool controlsComplete;
+        internal static float? SilentPeak { get; private set; }
+        private static int outputChannels;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void Boot()
         {
-            if (Application.isEditor || Array.IndexOf(Environment.GetCommandLineArgs(), "-tideQA") < 0) return;
+            var args = Environment.GetCommandLineArgs();
+            if (Application.isEditor || Array.IndexOf(args, "-tideQA") < 0) return;
+            if (Array.IndexOf(args, "-silentQA") >= 0)
+            {
+                // Only the music probe needs samples. Route that player's mix
+                // to a temporary buffer instead of the speakers.
+                bool music = Array.IndexOf(args, "-musicProbe") >= 0;
+                if (music && AudioRenderer.Start())
+                {
+                    outputChannels = AudioSettings.GetConfiguration().speakerMode switch
+                    {
+                        AudioSpeakerMode.Mono => 1, AudioSpeakerMode.Quad => 4,
+                        AudioSpeakerMode.Surround => 5, AudioSpeakerMode.Mode5point1 => 6,
+                        AudioSpeakerMode.Mode7point1 => 8, _ => 2
+                    };
+                    SilentPeak = 0;
+                }
+                else
+                {
+                    AudioListener.volume = 0;
+                    if (music) Fail("Silent music rendering unavailable");
+                }
+            }
             var go = new GameObject(nameof(PlayCheck));
             DontDestroyOnLoad(go);
             go.AddComponent<PlayCheck>();
+        }
+
+        private void Update()
+        {
+            if (!SilentPeak.HasValue) return;
+            int count = AudioRenderer.GetSampleCountForCaptureFrame() * outputChannels;
+            using var samples = new NativeArray<float>(count, Allocator.Temp);
+            if (!AudioRenderer.Render(samples)) { Fail("Silent audio render failed"); return; }
+            float peak = 0;
+            for (int i = 0; i < count; i++) peak = Mathf.Max(peak, Mathf.Abs(samples[i]));
+            SilentPeak = peak;
+        }
+
+        private void OnDisable()
+        {
+            if (!SilentPeak.HasValue) return;
+            AudioListener.volume = 0;
+            AudioRenderer.Stop();
+            SilentPeak = null;
         }
 
         internal static void Fail(string reason)
@@ -42,6 +87,13 @@ namespace Tide
             var dir = Path.GetFullPath("Captures");
             Directory.CreateDirectory(dir);
             var prefix = Path.GetFileName(Option("-qaTag", "player"));
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-mobileProbe") >= 0)
+            {
+                yield return TideGame.MobileProbe(prefix);
+                if (!controlsComplete) Fail("Incomplete mobile probe");
+                Application.Quit(failed ? 1 : 0);
+                yield break;
+            }
             string[] times = Option("-shots", "1,5,12").Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries);
             int[] shots = new int[times.Length];
             if (!int.TryParse(Option("-testFor", "20"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int duration)
@@ -158,8 +210,12 @@ namespace Tide
             {
                 overlapping |= _current.isPlaying && _next.isPlaying &&
                     _current.volume > .04f && _next.volume > .04f && _next.timeSamples > 0;
-                AudioListener.GetOutputData(data, 0);
-                foreach (float v in data) peak = Mathf.Max(peak, Mathf.Abs(v));
+                if (PlayCheck.SilentPeak is float level) peak = Mathf.Max(peak, level);
+                else
+                {
+                    AudioListener.GetOutputData(data, 0);
+                    foreach (float v in data) peak = Mathf.Max(peak, Mathf.Abs(v));
+                }
                 yield return null;
             }
             if (!overlapping || _current == outgoing || !_current.isPlaying || _current.clip != track.clip ||
@@ -510,3 +566,4 @@ namespace Tide
         }
     }
 }
+#endif

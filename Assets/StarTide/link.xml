@@ -1,0 +1,8 @@
+<linker>
+  <!-- LabOption enumerates the rule fields and their display metadata at runtime. -->
+  <assembly fullname="Assembly-CSharp">
+    <type fullname="Tide.LabTeam" preserve="fields" />
+    <type fullname="Tide.LabRules" preserve="fields" />
+    <type fullname="Tide.LabFieldAttribute" preserve="all" />
+  </assembly>
+</linker>

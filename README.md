@@ -1,8 +1,66 @@
 # 星噬 · StarTide
 
-这里是 `build-four` 分支的 Unity 源码。想直接玩游戏，可以[下载 Windows x64 游玩版](https://github.com/chenxi823/StarTide/archive/refs/heads/main.zip)，完整解压后双击 `StarTide.exe`。请保留可执行文件旁的文件夹和 DLL。
+指挥一座炮台，或旁观四方争夺星图。弹珠在左侧不断增长，落入技能槽后化为右侧战场的火力和护盾。想改写规则，可以进入「宇宙实验室」自由组队、调整数值。
 
-用 Unity 6000.5.7f1 打开仓库根目录，从菜单选择 `StarTide → Build Windows`。构建完成后运行 `Builds/StarTide/StarTide.exe`。本地构建产物、截图和测试数据不随源码发布。
+## 下载游戏
+
+| 平台 | A1 下载 | 启动方式 |
+| --- | --- | --- |
+| Windows x64 | [下载 ZIP](https://github.com/chenxi823/StarTide/releases/download/startide-v0.2.0-a1-windows/StarTide-A1-Windows-x64.zip) | 完整解压后，打开 `StarTide` 文件夹并双击 `StarTide.exe`。保留旁边的文件夹和 DLL。 |
+| Android 8.0 及以上 | [下载 APK](https://github.com/chenxi823/StarTide/releases/download/startide-v0.2.0-a1-android/StarTide.apk) | 在支持 OpenGL ES 3.0 的 ARM64 或 ARMv7 设备上打开 APK 安装。 |
+
+两个版本都能离线游玩。安装包的 SHA-256 见 [Windows 发布页](https://github.com/chenxi823/StarTide/releases/tag/startide-v0.2.0-a1-windows) 和 [Android 发布页](https://github.com/chenxi823/StarTide/releases/tag/startide-v0.2.0-a1-android)。
+
+`A-build-one` 分支包含两端共用的 Unity 源码。用 Unity 6000.5.7f1 打开仓库根目录，从菜单选择 `StarTide → Build Windows`，构建完成后运行 `Builds/StarTide/StarTide.exe`。本地构建产物、签名密钥、截图和测试数据不随源码发布。
+
+## 安卓手机版
+
+游戏横屏运行，左右翻转时会按屏幕安全区域重新安排战场和操作栏。A1 版已在 Android 15 模拟器中验证完整对局、切换前后台和战报，尚未在实体手机上测试。
+
+- **指挥炮台**　按住右侧战场拖动瞄准，松手恢复自动扫射。轻点敌方炮台锁定，再点该炮台或战场空地解除锁定。
+- **对局操作**　左侧操作栏可暂停、循环切换四档倍速、静音、用相同种子重开或换种子开新局。重开和新局需要再次确认。隐藏后轻点左侧弹珠区恢复操作栏。
+- **暂停与战报**　对战或观战时按系统返回键暂停，切到后台也会暂停。回到游戏后点「继续游戏」。结算时点下方页签切换三页战报，按返回键回主菜单。
+- **宇宙实验室**　轻点分类和页签，拖动滑条或轻点数字框打开游戏内键盘。支持 `1e20`、`500K`、`1/2400` 和百分比，也可以粘贴。点「确认」应用，按系统返回键取消输入。
+- **画面与声音**　手机首次启动默认使用「标准」粒子。在「游戏设置」里可切换粒子档位和拖动两条音量条。安卓预设和设置保存在本机。
+
+### 重新构建和检查 APK
+
+使用 Unity 6000.5.7f1 和同版本 Android Build Support，配套 JDK 17、SDK 36、NDK r27c。菜单选择 `StarTide → Build Android APK`，或在仓库根目录运行下列 PowerShell 命令。脚本会优先查找 `.ops/android-tools/Editor/Unity.exe`，也可用 `-EditorPath` 指定带安卓模块的编辑器。检查脚本支持 `-Sdk` 指定 Android SDK 根目录。
+
+```powershell
+.\.ops\build.ps1 -Method TideBuild.Android -Tag android -TimeoutSeconds 2700
+.\.ops\check-apk.ps1
+```
+
+构建输出为单个 IL2CPP 安装包 `Builds/Android/StarTide.apk`，默认使用本机的测试签名。脚本将安卓构建缓存保存在 `.ops/android-tools`，要覆盖安装自己的构建请保留其中的 `android-home/debug.keystore`。自行构建的签名通常与发布包不同，无法直接覆盖安装发布包。构建和校验都不需要启动模拟器。
+
+在 Windows 10 或 11 上运行以下脚本，它会单独构建手机界面预览，在后台依次回放 16∶9、20∶9、不对称刘海屏和 4∶3 四种布局。加上 `-SkipBuild` 可以复用已有预览。日志在 `.ops`，截图在 `Captures`。这项测试验证触控逻辑和渲染路径，安卓系统行为和设备性能需在手机上检查。
+
+```powershell
+.\.ops\test-mobile.ps1
+```
+
+### 在已运行的安卓模拟器上复测
+
+这项可选测试只连接已经启动、名为 `StarTide_API35_Compat` 的 AVD。A1 的测试环境为 Android 15、Pixel 6、WHPX 和 SwiftShader，关闭 Vulkan。若遇到首次全屏操作提示，先在模拟器中确认，再从游戏主菜单退出游戏。
+
+下面的测试使用 PowerShell 7.4 及以上、ADB 和 Pixel 6 横屏 2400×1080 的触控坐标。用 `adb devices` 确认设备号。如果已装好要测的 APK，可以去掉 `-Install`。覆盖安装保留应用数据。
+
+```powershell
+.\.ops\test-emulator.ps1 -Serial emulator-5554 -Install -ResumeCycles 3
+```
+
+使用 `-Install` 时，脚本会校验签名和资源，覆盖安装后再比对安卓端与本地 APK 的 SHA-256。默认从冷启动进入自动观战。加上 `-Commander` 会选蓝方，开局轻点红方，并检查炮台四角的金色锁定标记。两种模式都会检查战场是否全黑或重复显示同一行像素，验证返回键暂停、继续、切后台恢复和恢复后的返回键。默认停在暂停页。加上 `-ExitGame` 会继续测试返回主菜单和确认退出，检查进程是否结束及卸载时是否仍有回调错误。截图写入 `Captures`，游戏进程日志写入 `.ops`。
+
+普通手机使用完整的千格战场与发光边界。识别到 SwiftShader 或 llvmpipe 软件渲染时，游戏会将战场绘制为 500×500，合并绘制小图标，并在横屏时将应用画面的高度限制为 648 像素。碰撞、占领和计分仍使用原来的 1000×1000 网格。此设置不会修改安卓系统分辨率。软件渲染的帧率仅代表当前模拟器配置。
+
+四队均参战的「五维表现」页可以单独做图像检查。等切页动画结束后，将完整截图保存为 `Captures/radar.png`，传入屏幕安全区外的像素数。下面的示例对应左侧留出 128 像素的 Pixel 6 横屏截图。桌面回放脚本也会检查四个图表中间的填色，避免只显示数字和顶点。
+
+```powershell
+.\.ops\radar.ps1 -File ".\Captures\radar.png" -Left 128
+```
+
+手机界面字体 `Assets/Resources/StarTideSC.ttf` 是 Noto Sans SC 的静态子集，授权说明见同目录的 `StarTideSC-OFL.txt`。修改中文文案后可用装有 FontTools 的 Python 运行 `python .ops/subset-ui-font.py --check` 检查缺字。需要更新字库时，用 `python .ops/subset-ui-font.py` 从本机的 `NotoSansSC-VF.ttf` 重新生成。
 
 ## 星噬战场
 
@@ -18,7 +76,7 @@
 .\Builds\StarTide\StarTide.exe -seed 17 -seek 79 -speed 0.5
 ```
 
-## 开始游戏
+## Windows 操作
 
 首次启动默认使用无边框全屏。按 `F11` 或点击主菜单右上角的显示模式按钮，可以切换全屏和可调整大小的窗口。游戏会记住显示模式、音量、静音、开局速度和粒子特效。粒子默认使用「华丽」档，可在「游戏设置」中切换为「标准」或「柔和」，对局中暂停也能调整。
 

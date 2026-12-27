@@ -31,7 +31,7 @@ namespace Tide
         const float Tau = 2*Mathf.PI;
         internal const float OrbBirthTime = .70f * TideGame.BasePace;
         readonly Sprite[] _sprites = new Sprite[8192];
-        ComputeBuffer _buffer;
+        readonly ParticleData _buffer = new ParticleData(3, "_Sprites", "_SpriteTex");
         int _count;
         float _intensity;
 
@@ -545,12 +545,10 @@ namespace Tide
         internal void Draw(CommandBuffer commands, Material material, MaterialPropertyBlock properties)
         {
             if (_count == 0) return;
-            _buffer ??= new ComputeBuffer(_sprites.Length, 48, ComputeBufferType.Structured);
-            _buffer.SetData(_sprites,0,0,_count);
-            properties.SetBuffer("_Sprites",_buffer);
+            _buffer.Bind(properties,_sprites,_count);
             commands.DrawProcedural(Matrix4x4.identity,material,1,MeshTopology.Triangles,6,_count,properties);
         }
 
-        public void Dispose() => _buffer?.Release();
+        public void Dispose() => _buffer.Dispose();
     }
 }

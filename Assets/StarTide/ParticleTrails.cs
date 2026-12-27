@@ -1,10 +1,78 @@
 using System;
 using System.Collections.Generic;
+using Unity.Collections;
 using UnityEngine;
 using UnityEngine.Rendering;
 
 namespace Tide
 {
+    // Each instance is two or three contiguous float4s. GLES 3.0 vertex
+    // shaders fetch them with texelFetch instead of reading a storage buffer.
+    // Both source arrays start at 8192 records and grow by powers of two.
+    internal sealed class ParticleData : IDisposable
+    {
+        const int RecordsPerRow = 256;
+        readonly int _vectors;
+        readonly string _bufferName, _textureName;
+        ComputeBuffer _buffer;
+        Texture2D _texture;
+        int _underusedFrames;
+
+        internal ParticleData(int vectors, string bufferName, string textureName)
+        {
+            _vectors = vectors;
+            _bufferName = bufferName;
+            _textureName = textureName;
+        }
+
+        internal void Bind<T>(MaterialPropertyBlock props, T[] data, int count) where T : struct
+        {
+            if (!StarFluid.TexturePath)
+            {
+                if (_buffer == null || _buffer.count < count)
+                {
+                    _buffer?.Release();
+                    _buffer = new ComputeBuffer(data.Length, _vectors * 16, ComputeBufferType.Structured);
+                }
+                _buffer.SetData(data, 0, 0, count);
+                props.SetBuffer(_bufferName, _buffer);
+                return;
+            }
+
+            // Apply uploads every texel. Size the texture for active records,
+            // not the largest array ever allocated by a laboratory match.
+            // Wait for sustained underuse so bursts don't churn GPU resources.
+            int rows = Mathf.Max(4, Mathf.NextPowerOfTwo((count + RecordsPerRow - 1) / RecordsPerRow));
+            _underusedFrames = _texture && rows * 4 <= _texture.height ? _underusedFrames + 1 : 0;
+            if (!_texture || _texture.height < rows || _underusedFrames >= 90)
+            {
+                ReleaseTexture();
+                _underusedFrames = 0;
+                _texture = new Texture2D(RecordsPerRow * _vectors, rows, TextureFormat.RGBAFloat, false, true)
+                {
+                    name = _textureName, filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp
+                };
+            }
+            NativeArray<T>.Copy(data, 0, _texture.GetPixelData<T>(0), 0, count);
+            _texture.Apply(false);
+            props.SetTexture(_textureName, _texture);
+        }
+
+        void ReleaseTexture()
+        {
+            if (!_texture) return;
+            if (Application.isPlaying) UnityEngine.Object.Destroy(_texture);
+            else UnityEngine.Object.DestroyImmediate(_texture);
+            _texture = null;
+        }
+
+        public void Dispose()
+        {
+            _buffer?.Release();
+            ReleaseTexture();
+        }
+    }
+
     // Cell timestamps keep the lasting trails. Only heads, short highlights
     // and the sniper's individual spiral filaments need separate geometry.
     internal sealed class ParticleTrails : IDisposable
@@ -23,6 +91,7 @@ namespace Tide
         {
             public Shot owner;
             public int team, cursor, count, stride;
+            public bool opening, scattered;
             public float lastAge, updated;
             public bool[] alive;
             public readonly bool[] gathering = new bool[History];
@@ -31,6 +100,8 @@ namespace Tide
             public void Record(Shot s, Battle battle)
             {
                 owner = s;
+                opening = s.opening;
+                scattered = s.scattered;
                 if (stride != s.members.Length)
                 {
                     stride = s.members.Length;
@@ -63,7 +134,7 @@ namespace Tide
         readonly MaterialPropertyBlock _props = new MaterialPropertyBlock();
         readonly Material _material;
         readonly RenderTexture _surface;
-        ComputeBuffer _gpu;
+        readonly ParticleData _gpu = new ParticleData(2, "_Strokes", "_StrokeTex");
         Stroke[] _strokes = new Stroke[8192];
         int _count;
         int _renderedTick = -1;
@@ -74,9 +145,11 @@ namespace Tide
         public ParticleTrails()
         {
             var shader = Resources.Load<Shader>("ParticleTrails");
-            if (!shader) throw new InvalidOperationException("Missing ParticleTrails shader");
+            if (!shader || !shader.isSupported) throw new InvalidOperationException("Missing ParticleTrails shader");
             _material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
-            _surface = new RenderTexture(Resolution, Resolution, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear)
+            if (!StarFluid.TexturePath) _material.EnableKeyword("TIDE_STRUCTURED");
+            int size = StarFluid.TexturePath ? StarFluid.FieldSize : Resolution;
+            _surface = new RenderTexture(size, size, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear)
             {
                 name = "StarTide projectiles", filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp
             };
@@ -139,15 +212,25 @@ namespace Tide
         void DrawSwarm(Swarm swarm, float now)
         {
             int stride = swarm.stride;
+            // A full opening can overlay 17,280 tail segments on a 500px
+            // software surface. Sample the bundled filaments evenly, retaining
+            // every head and every scattered shard. Only the non-bouncing
+            // opening curves can safely span multiple movement samples.
+            bool compact = StarFluid.SoftwareRaster;
+            int rayStep = compact && !swarm.scattered ? (stride + 11) / 12 : 1;
+            int step = compact && swarm.opening ? 3 : 1;
+            float light = rayStep > 1 ? .79f : .36f;
             float elapsed = (now - swarm.updated) * 60f;
             for (int k = swarm.count - 2; k >= 0; --k)
             {
+                if (k % step != 0) continue;
+                int span = Mathf.Min(step, swarm.count - 1 - k);
                 int newer = (swarm.cursor - k + History) % History;
-                int older = (newer + History - 1) % History;
+                int older = (newer + History - span) % History;
                 float opacity = 1f - (elapsed + k) / (History - 1);
                 if (opacity <= 0f) continue;
-                float a = Mathf.Max(0, opacity - 1f / (History - 1));
-                for (int i = 0; i < stride; ++i)
+                float a = Mathf.Max(0, opacity - (float)span / (History - 1));
+                for (int i = 0; i < stride; i += rayStep)
                 {
                     if (!swarm.alive[newer * stride + i]) continue;
                     Vector2 oldPoint = swarm.points[older * stride + i];
@@ -155,7 +238,7 @@ namespace Tide
                     if ((newPoint - oldPoint).sqrMagnitude < 1e-10f) continue;
                     // Gathering happens above the field, before ownership changes.
                     float tint = (swarm.gathering[older] ? 8 : 4) + swarm.team + (i % 7) * .09f;
-                    Add(oldPoint, newPoint, tint, Battle.SnipeRadius * TailRatio, .36f * a, .36f * opacity);
+                    Add(oldPoint, newPoint, tint, Battle.SnipeRadius * TailRatio, light * a, light * opacity);
                 }
             }
             if (swarm.owner == null) return;
@@ -201,7 +284,7 @@ namespace Tide
             }
         }
 
-        public Texture Composite(Battle battle, Texture background, ComputeBuffer cells)
+        public Texture Composite(Battle battle, Texture background, (ComputeBuffer buffer, Texture2D texture) cells)
         {
             // IMGUI often repaints the same tick twice at 1x, and continually
             // while paused. Reuse the composite until simulation or view changes.
@@ -231,19 +314,13 @@ namespace Tide
             foreach (Swarm swarm in _swarms) DrawSwarm(swarm, battle.time);
             if (_effects.Prepare(battle) == 0 && _count == 0) return background;
 
-            if (_count > 0 && (_gpu == null || _gpu.count < _count))
-            {
-                _gpu?.Release();
-                _gpu = new ComputeBuffer(_strokes.Length, 32, ComputeBufferType.Structured);
-            }
-            if (_count != 0) _gpu.SetData(_strokes, 0, 0, _count);
             if (!_surface.IsCreated()) _surface.Create();
             _commands.Clear();
             _commands.Blit(background, _surface);
             _commands.SetRenderTarget(_surface);
             _props.Clear();
-            _props.SetFloat("_PixelSize", 1f / Resolution);
-            _props.SetInt("_GridSize", Battle.GridSize);
+            _props.SetFloat("_PixelSize", 1f / _surface.width);
+            _props.SetInteger("_GridSize", Battle.GridSize);
             if (_count > 0)
             {
                 // Four owner bits per shooter. The same material may be reused
@@ -253,9 +330,10 @@ namespace Tide
                     for (int team = 0; team < 4; ++team)
                     for (int owner = 0; owner < 4; ++owner)
                         if (battle.Allied(team, owner)) allies |= 1 << (4 * team + owner);
-                _props.SetInt("_TrailAllies", allies);
-                _props.SetBuffer("_Strokes", _gpu);
-                _props.SetBuffer("_Cells", cells);
+                _props.SetInteger("_TrailAllies", allies);
+                _gpu.Bind(_props, _strokes, _count);
+                if (cells.texture) _props.SetTexture("_CellTex", cells.texture);
+                else _props.SetBuffer("_Cells", cells.buffer);
                 _commands.DrawProcedural(Matrix4x4.identity, _material, 0, MeshTopology.Triangles, 6, _count, _props);
             }
             _effects.Draw(_commands, _material, _props);
@@ -278,7 +356,7 @@ namespace Tide
             Reset();
             _commands.Release();
             _effects.Dispose();
-            _gpu?.Release();
+            _gpu.Dispose();
             _surface.Release();
             DestroyAsset(_surface);
             DestroyAsset(_material);

@@ -16,8 +16,17 @@ namespace Tide
             return n >= 10000 ? n / 1000 + "K" : n.ToString();
         }
 
+        private GuiSprites _meterSprites;
+
+        private void MeterRect(Rect rect, Color color)
+        {
+            GUI.color = color;
+            _meterSprites.Draw(rect, Texture2D.whiteTexture);
+        }
+
         private void DrawLightMeters()
         {
+            _meterSprites ??= new GuiSprites();
             const float width = ArenaView.MeterWidth, length = 181f;
             Color dark = new Color(.017f,.033f,.074f);
             foreach (var b in _battle.bases)
@@ -36,36 +45,39 @@ namespace Tide
                 int needed = b.rules?.lightsNeeded ?? Battle.LightsPerLevel;
                 float fill = length * Mathf.Min(b.lights, needed) / needed;
                 float tip = start + dir * fill;
-                Box(new Rect(x, top ? 0 : RefH / 2, width, RefH / 2), dark);
-                Box(new Rect(x,top ? 0 : RefH/2,width,.55f),Fade(Mist,.33f));
-                Box(new Rect(x+2, y-1, width-4, length+2), Fade(tint,.36f + .55f*pulse));
-                Box(new Rect(x+2.7f, y-.3f, width-5.4f, length+.6f), Color.Lerp(dark,tint,.043f));
-                Box(new Rect(x+3.4f,y,1.3f,length),Fade(tint,.22f));
-                Box(new Rect(x+width-4.7f,y,1.3f,length),Fade(tint,.22f));
+                MeterRect(new Rect(x, top ? 0 : RefH / 2, width, RefH / 2), dark);
+                MeterRect(new Rect(x,top ? 0 : RefH/2,width,.55f),Fade(Mist,.33f));
+                MeterRect(new Rect(x+2, y-1, width-4, length+2), Fade(tint,.36f + .55f*pulse));
+                MeterRect(new Rect(x+2.7f, y-.3f, width-5.4f, length+.6f), Color.Lerp(dark,tint,.043f));
+                MeterRect(new Rect(x+3.4f,y,1.3f,length),Fade(tint,.22f));
+                MeterRect(new Rect(x+width-4.7f,y,1.3f,length),Fade(tint,.22f));
                 if (fill > 0)
                 {
                     float low = Mathf.Min(start,tip);
-                    Box(new Rect(x+3.5f, low, width-7, fill), Fade(tint,.42f));
-                    Box(new Rect(x+3.5f,low,1.8f,fill), Fade(tint,.89f));
-                    Box(new Rect(x+width-5.3f,low,1.8f,fill), Fade(tint,.89f));
-                    Box(new Rect(x+4,low,.69f,fill), Fade(Color.white,.52f));
+                    MeterRect(new Rect(x+3.5f, low, width-7, fill), Fade(tint,.42f));
+                    MeterRect(new Rect(x+3.5f,low,1.8f,fill), Fade(tint,.89f));
+                    MeterRect(new Rect(x+width-5.3f,low,1.8f,fill), Fade(tint,.89f));
+                    MeterRect(new Rect(x+4,low,.69f,fill), Fade(Color.white,.52f));
+                    _meterSprites.Flush();
                     for (int j=0; j<4; ++j)
                     {
                         float v = Mathf.Repeat(.29f*j + _battle.time * (.27f + .04f*j),1);
                         float cell = start + dir * fill * v;
                         Spark(cx+(j%2 == 0 ? 5 : -5),cell,Mathf.Min(4,fill*.35f),Fade(tint,2.5f*v*(1-v)));
                     }
-                    Box(new Rect(x+3, tip-1, width-6, 2), Fade(tint,.46f));
-                    Box(new Rect(x+3, tip-.4f, width-6, .8f), Pearl);
+                    MeterRect(new Rect(x+3, tip-1, width-6, 2), Fade(tint,.46f));
+                    MeterRect(new Rect(x+3, tip-.4f, width-6, .8f), Pearl);
+                    _meterSprites.Flush();
                     Spark(cx,tip,12,Fade(tint,.72f));
                 }
                 for (int i=1; i<20; ++i)
                 {
                     if (i % 5 == 0) continue;
                     float h = start + dir * length * (i / 20f);
-                    Box(new Rect(x+3.5f,h,2.5f,.5f),Fade(Pearl,.3f));
-                    Box(new Rect(x+width-6,h,2.5f,.5f),Fade(Pearl,.3f));
+                    MeterRect(new Rect(x+3.5f,h,2.5f,.5f),Fade(Pearl,.3f));
+                    MeterRect(new Rect(x+width-6,h,2.5f,.5f),Fade(Pearl,.3f));
                 }
+                _meterSprites.Flush();
                 // Tiny lab thresholds need fewer labels. Position each one
                 // at the charge it represents, even for uneven quarters.
                 int sections = Mathf.Min(4, needed);

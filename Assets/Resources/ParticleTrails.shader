@@ -3,8 +3,22 @@ Shader "Hidden/StarTide/ParticleTrails"
     SubShader
     {
         HLSLINCLUDE
-        struct Stroke { float4 ends; float4 style; };
-        StructuredBuffer<Stroke> _Strokes;
+        // The grid starts at the upper left. GL framebuffers use the
+        // opposite Y origin to Direct3D when drawing in clip space.
+        float4 GridToClip(float2 p)
+        {
+            #if defined(SHADER_API_GLES3) || defined(SHADER_API_GLCORE)
+            p.y = 1 - p.y;
+            #endif
+            return float4(p * 2 - 1, 0, 1);
+        }
+
+        // ParticleData stores 256 records per row. All vertices of one
+        // quad read the same adjacent texels. No filtering or quantization.
+        int2 Record(uint instance, uint vectors)
+        {
+            return int2((instance & 255u) * vectors, instance >> 8u);
+        }
         ENDHLSL
 
         Pass
@@ -13,11 +27,19 @@ Shader "Hidden/StarTide/ParticleTrails"
             Blend One OneMinusSrcAlpha
             ColorMask RGB
             HLSLPROGRAM
-            #pragma target 4.5
+            #pragma target 3.5
+            #pragma target 4.5 TIDE_STRUCTURED
+            #pragma multi_compile_local _ TIDE_STRUCTURED
             #pragma vertex Vert
             #pragma fragment Frag
 
-            StructuredBuffer<uint> _Cells;
+            struct Stroke { float4 ends; float4 style; };
+            #if defined(TIDE_STRUCTURED)
+                StructuredBuffer<Stroke> _Strokes;
+                StructuredBuffer<uint> _Cells;
+            #else
+                Texture2D<float4> _StrokeTex, _CellTex;
+            #endif
             int _GridSize;
             int _TrailAllies;
             float _PixelSize;
@@ -43,7 +65,14 @@ Shader "Hidden/StarTide/ParticleTrails"
 
             Interpolators Vert(uint v : SV_VertexID, uint instance : SV_InstanceID)
             {
-                Stroke s = _Strokes[instance];
+                #if defined(TIDE_STRUCTURED)
+                    Stroke s = _Strokes[instance];
+                #else
+                    Stroke s;
+                    int2 p0 = Record(instance, 2u);
+                    s.ends = _StrokeTex.Load(int3(p0, 0));
+                    s.style = _StrokeTex.Load(int3(p0 + int2(1,0), 0));
+                #endif
                 uint k = v%6;
                 float2 corner = float2(k==1 || k==2 || k==4, k==2 || k==4 || k==5);
                 float2 ab = s.ends.zw-s.ends.xy;
@@ -54,7 +83,7 @@ Shader "Hidden/StarTide/ParticleTrails"
                 float2 local = lerp(float2(-margin,-margin),float2(extent+margin,margin),corner);
                 float2 p = s.ends.xy + local.x*dir + local.y*float2(-dir.y,dir.x);
                 Interpolators o;
-                o.pos = float4(p*2-1,0,1);
+                o.pos = GridToClip(p);
                 o.uv = p;
                 o.team = s.style.x;
                 o.local = local;
@@ -92,8 +121,12 @@ Shader "Hidden/StarTide/ParticleTrails"
                 // A recaptured cell cannot show a bright ghost of an old path.
                 if (i.team < 8 || (i.team >= 12 && i.team < 16))
                 {
-                    int2 cell = clamp((int2)(i.uv * _GridSize), 0, _GridSize - 1);
-                    uint owner = _Cells[cell.y * _GridSize + cell.x] & 7u;
+                    int2 cell = int2(clamp(i.uv * _GridSize, 0, float(_GridSize) - .5));
+                    #if defined(TIDE_STRUCTURED)
+                        uint owner = _Cells[cell.y * _GridSize + cell.x] & 7u;
+                    #else
+                        uint owner = (uint)round(_CellTex.Load(int3(cell,0)).r * 255.0) & 7u;
+                    #endif
                     uint shooter = (uint)i.team & 3u;
                     if (owner != 0 && owner != shooter + 1u)
                     {
@@ -124,12 +157,18 @@ Shader "Hidden/StarTide/ParticleTrails"
             Blend One OneMinusSrcColor
             ColorMask RGB
             HLSLPROGRAM
-            #pragma target 4.5
+            #pragma target 3.5
+            #pragma target 4.5 TIDE_STRUCTURED
+            #pragma multi_compile_local _ TIDE_STRUCTURED
             #pragma vertex SpriteVert
             #pragma fragment SpriteFrag
 
             struct Sprite { float4 pose; float4 shape; float4 color; };
-            StructuredBuffer<Sprite> _Sprites;
+            #if defined(TIDE_STRUCTURED)
+                StructuredBuffer<Sprite> _Sprites;
+            #else
+                Texture2D<float4> _SpriteTex;
+            #endif
             int _GridSize;
 
             struct Varyings
@@ -142,13 +181,21 @@ Shader "Hidden/StarTide/ParticleTrails"
 
             Varyings SpriteVert(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
             {
-                Sprite s = _Sprites[instance];
+                #if defined(TIDE_STRUCTURED)
+                    Sprite s = _Sprites[instance];
+                #else
+                    Sprite s;
+                    int2 p0 = Record(instance, 3u);
+                    s.pose = _SpriteTex.Load(int3(p0, 0));
+                    s.shape = _SpriteTex.Load(int3(p0 + int2(1,0), 0));
+                    s.color = _SpriteTex.Load(int3(p0 + int2(2,0), 0));
+                #endif
                 float2 uv = float2(vertex==1 || vertex==2 || vertex==4, vertex==2 || vertex==4 || vertex==5)*2-1;
                 float2 q = uv*s.shape.xy;
                 float2 axis = s.pose.zw;
                 float2 p = s.pose.xy + q.x*axis + q.y*float2(-axis.y,axis.x);
                 Varyings o;
-                o.pos = float4(p*(2.0/_GridSize)-1,0,1);
+                o.pos = GridToClip(p / _GridSize);
                 o.uv = uv;
                 o.shape = s.shape;
                 o.ink = s.color;

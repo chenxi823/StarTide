@@ -1,0 +1,13 @@
+fileFormatVersion: 2
+guid: 72d279a6589c4c7190dcffa3fe675cac
+TrueTypeFontImporter:
+  serializedVersion: 4
+  fontSize: 32
+  includeFontData: 1
+  fontNames:
+  - StarTide SC
+  characterSet: 0
+  fontRenderingMode: 0
+  ascentCalculationMode: 1
+  useLegacyBoundsCalculation: 0
+  shouldRoundAdvanceValue: 1

@@ -1,3 +1,4 @@
+#if UNITY_STANDALONE
 using System;
 using System.Collections;
 using UnityEngine;
@@ -175,3 +176,4 @@ namespace Tide
         }
     }
 }
+#endif

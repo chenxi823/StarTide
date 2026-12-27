@@ -15,6 +15,7 @@ namespace Tide
             return groups;
         }
         const int Archive=14;
+        const string LabNumberChars="0123456789.eE+-kKmMbBtT/%";
         string _labKey=Pref+"Lab1.";
         LabRules _labDraft, _labSession;
         LabOption _labEdit, _labDrag;
@@ -28,20 +29,20 @@ namespace Tide
         bool LabPlaying => _battle?.lab!=null && !ShowingResults;
         LabOption[] LabRows => LabLists[_labGroup];
 
-        static Rect Category(int i) => new(32,57+i*23.65f,123,22);
-        static Rect Scope(int t) => new(460+70*t,61,66,23);
+        static Rect Category(int i) => MobileUI ? new(16+i%2*100,58+i/2*50,96,46) : new(32,57+i*23.65f,123,22);
+        static Rect Scope(int t) => MobileUI ? new(465+74*t,58,70,43) : new(460+70*t,61,66,23);
         static Rect LabLine(int i) => new(177,92+i*31.8f,631,29);
         static Rect LabTrack(int i) => new(349,96+i*31.8f,244,21);
         static Rect LabValue(int i) => new(644,95+i*31.8f,124,23);
-        static Rect LabPreset(int i) => new(178+i%2*319,92+i/2*56.5f,311,51);
-        static Rect LabStore(int i,bool save) => new(save?699:587,102+i*46,99,28);
-        static Rect LabExchange(bool import) => new(import?498:178,341,311,31);
-        static Rect LabBack => new(738,20,70,26);
-        static Rect LabReset => new(32,422,98,30);
-        static Rect LabRandom => new(138,422,100,30);
-        static Rect LabLibrary => new(247,422,100,30);
-        static Rect LabPilot => new(509,422,133,30);
-        static Rect LabLaunch => new(652,420,157,34);
+        static Rect LabPreset(int i) => MobileUI ? new(228+i%2*306,104+i/2*53,298,49) : new(178+i%2*319,92+i/2*56.5f,311,51);
+        static Rect LabStore(int i,bool save) => MobileUI ? new(save?710:585,91+i*46,122,42) : new(save?699:587,102+i*46,99,28);
+        static Rect LabExchange(bool import) => MobileUI ? new(import?534:228,323,298,44) : new(import?498:178,341,311,31);
+        static Rect LabBack => MobileUI ? new(734,10,100,39) : new(738,20,70,26);
+        static Rect LabReset => MobileUI ? new(16,419,116,46) : new(32,422,98,30);
+        static Rect LabRandom => MobileUI ? new(140,419,116,46) : new(138,422,100,30);
+        static Rect LabLibrary => MobileUI ? new(264,419,130,46) : new(247,422,100,30);
+        static Rect LabPilot => MobileUI ? new(485,419,165,46) : new(509,422,133,30);
+        static Rect LabLaunch => MobileUI ? new(665,419,169,46) : new(652,420,157,34);
 
         void OpenLab()
         {
@@ -113,7 +114,10 @@ namespace Tide
             {
                 if (!_labEdit.TryParse(_labInput,out double v))
                 {
-                    Toast(_labInput.Length>LabOption.MaxInputLength
+                    if (MobileUI)
+                        Toast(_labInput.Length>LabOption.MaxInputLength ? "输入过长，可用 1e100 等科学计数法" :
+                            _labEdit.integer ? "请输入范围内的整数" : "请输入范围内的数值");
+                    else Toast(_labInput.Length>LabOption.MaxInputLength
                         ? "输入过长，可用 1e100 等科学计数法。按 Ctrl+A 重输或 Esc 取消"
                         : "请输入范围内的数值，或按 Esc 取消输入");
                     return false;
@@ -155,7 +159,7 @@ namespace Tide
         {
             foreach(char c in text)
             {
-                if (c!='\b' && "0123456789.eE+-kKmMbBtT/%".IndexOf(c)<0) continue;
+                if (c!='\b' && LabNumberChars.IndexOf(c)<0) continue;
                 if (_labReplace) _labInput="";
                 _labReplace=false;
                 _labEdited=true;
@@ -235,12 +239,13 @@ namespace Tide
 
         void UpdateLab(bool enter)
         {
-            bool click=Input.GetMouseButtonDown(0);
-            bool back=Input.GetKeyDown(KeyCode.Escape)||Input.GetMouseButtonDown(1);
+            bool click=PointerDown;
+            bool back=BackPressed;
             bool Hit(Rect r) => r.Contains(_pointer);
             if (_labEdit!=null)
             {
                 if (back) { _labEdit=null; _labToast=null; return; }
+                if (MobileUI) { UpdateLabKeypad(enter,click); return; }
                 // Commit only after consuming all characters from this frame,
                 // including a final multiplier suffix typed with Return.
                 LabType();
@@ -250,10 +255,13 @@ namespace Tide
             if(back || click && Hit(LabBack)) { _labDrag=null; GoBack(); return; }
             if (_labDrag!=null)
             {
-                if (Input.GetMouseButton(0))
+                // Consume the release coordinate too, even for a short swipe
+                // that had no intermediate frame. Never reuse a cancelled drag.
+                if (MobileUI ? !click && (PointerHeld || PointerUp) : PointerHeld)
                 {
-                    var track=LabTrack(_labRow);
+                    var track=MobileUI ? MobileTrack(_labRow) : LabTrack(_labRow);
                     SetLabValue(_labDrag,_labDrag.At((_pointer.x-track.x)/track.width));
+                    if (!PointerHeld) _labDrag=null;
                     return;
                 }
                 _labDrag=null;
@@ -261,7 +269,8 @@ namespace Tide
             if (click)
             {
                 _sound.MenuSound(true);
-                for (int i=0;i<LabGroups.Length;i++) if (Hit(Category(i))) { LabGroup(i); return; }
+                int navCount=MobileUI ? Archive : LabGroups.Length;
+                for (int i=0;i<navCount;i++) if (Hit(Category(i))) { LabGroup(i); return; }
                 if (Hit(LabReset)) { ChangeDraft(new LabRules(),"标准规则"); return; }
                 if (Hit(LabRandom)) { ChangeDraft(LabPresets.Randomize(_labRandom),"随机规则"); return; }
                 if (Hit(LabLibrary)) { LabGroup(Archive); return; }
@@ -290,6 +299,7 @@ namespace Tide
                         if (Hit(LabPreset(i))) { _labPresetFocus=i; ChangeDraft(LabPresets.Make(i),LabPresets.Names[i]); return; }
                     return;
                 }
+                if (MobileUI) { TouchLabOptions(); return; }
                 if (_labGroup!=9)
                     for (int i=0;i<5;i++) if (Hit(Scope(i))) { _labTeam=i-1; _labToast=null; return; }
                 for (int i=0;i<LabRows.Length;i++)

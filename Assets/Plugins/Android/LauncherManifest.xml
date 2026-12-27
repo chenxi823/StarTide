@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          xmlns:tools="http://schemas.android.com/tools"
+          android:installLocation="auto">
+    <!-- All game data, music, help and presets are local. -->
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <supports-screens android:smallScreens="true" android:normalScreens="true"
+                      android:largeScreens="true" android:xlargeScreens="true"
+                      android:anyDensity="true" />
+    <application android:icon="@mipmap/app_icon" android:label="星噬" />
+</manifest>

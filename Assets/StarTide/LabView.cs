@@ -15,14 +15,15 @@ namespace Tide
 
         void LabButton(Rect r,string text,bool on=false,Color? hue=null)
         {
-            bool hot=r.Contains(_pointer);
+            bool hot=(!MobileUI || PointerHeld) && r.Contains(_pointer);
             var c=hue??Frost;
             Box(r,Fade(c,on?.18f:hot?.15f:.064f));
             Box(new Rect(r.x,r.yMax-1,r.width,1),Fade(c,on?1:hot?.74f:.23f));
-            Word(r,text,11.2f,on || hot?c:Pearl,on);
+            Word(r,text,MobileUI?13.3f:11.2f,on || hot?c:Pearl,on);
         }
         void DrawLab()
         {
+            if (MobileUI) { DrawMobileLab(); return; }
             Box(new Rect(20,11,812,456),new Color(.008f,.026f,.065f,.946f));
             Box(new Rect(20,11,812,1),Fade(Gold,.79f));
             Box(new Rect(20,466,812,1),Fade(Mist,.35f));
@@ -107,7 +108,8 @@ namespace Tide
         void DrawPreset(int i)
         {
             var r=LabPreset(i);
-            bool chosen=_labName==LabPresets.Names[i],hot=r.Contains(_pointer) || i==_labPresetFocus;
+            bool chosen=_labName==LabPresets.Names[i];
+            bool hot=MobileUI ? PointerHeld && r.Contains(_pointer) : r.Contains(_pointer) || i==_labPresetFocus;
             var c=PresetInk[i];
             Box(r,Fade(c,chosen?.18f:hot?.13f:.061f));
             Box(new Rect(r.x,r.y,1.4f,r.height),Fade(c,chosen||hot?1:.67f));
@@ -121,9 +123,9 @@ namespace Tide
                 float dx=15*Mathf.Cos(a),dy=7*Mathf.Sin(a);
                 Spark(x+dx,y+dy-dx*.51f,j==0?4.3f:1.3f,c);
             }
-            LabText(new Rect(r.x+52,r.y+3,212,23),LabPresets.Names[i],13.5f,chosen?Gold:Pearl,true);
-            LabText(new Rect(r.x+52,r.y+25,250,21),LabPresets.Details[i],10.25f,Mist);
-            if (chosen) Word(new Rect(r.xMax-55,r.y+4,50,20),"已套用",9.5f,Gold);
+            LabText(new Rect(r.x+52,r.y+3,212,23),LabPresets.Names[i],MobileUI?14.3f:13.5f,chosen?Gold:Pearl,true);
+            LabText(new Rect(r.x+52,r.y+25,250,21),LabPresets.Details[i],MobileUI?11.6f:10.25f,Mist);
+            if (chosen) Word(new Rect(r.xMax-55,r.y+4,50,20),"已套用",MobileUI?11.2f:9.5f,Gold);
             else Arrow(r.xMax-14,y,1,hot?c:Mist);
         }
 
@@ -181,15 +183,15 @@ namespace Tide
 
         void DrawLabArchive()
         {
-            Word(new Rect(345,57,460,30),"本机保存    /    五个独立存档位",10.6f,Mist,false,TextAnchor.MiddleRight);
+            Word(new Rect(MobileUI?370:345,57,460,30),"本机保存    /    五个独立存档位",MobileUI?12.5f:10.6f,Mist,false,TextAnchor.MiddleRight);
             for(int i=0;i<5;i++)
             {
-                float y=102+i*46;
+                Rect load=LabStore(i,false);
                 var key=_labKey+i;
-                Box(new Rect(178,y-6,631,40),Fade(Frost,.046f));
-                LabText(new Rect(191,y,85,28),"预设  0"+(i+1),12.3f,Gold,true);
-                LabText(new Rect(287,y,285,28),PlayerPrefs.GetString(key+".label","空存档"),11,Mist);
-                LabButton(LabStore(i,false),"读取");
+                Box(MobileUI ? new Rect(228,load.y,604,42) : new Rect(178,load.y-6,631,40),Fade(Frost,.046f));
+                LabText(new Rect(MobileUI?240:191,load.y,85,load.height),"预设  0"+(i+1),MobileUI?13.6f:12.3f,Gold,true);
+                LabText(new Rect(MobileUI?327:287,load.y,MobileUI?250:285,load.height),PlayerPrefs.GetString(key+".label","空存档"),MobileUI?12.4f:11,Mist);
+                LabButton(load,"读取");
                 bool confirming=_labSave==i && Time.unscaledTime<_labUntil;
                 LabButton(LabStore(i,true),confirming?"确认覆盖":"保存到此处",confirming,Gold);
             }

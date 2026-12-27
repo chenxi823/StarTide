@@ -1,0 +1,461 @@
+int _Size, _Tick, _Stride, _Collecting;
+float4 _TrailSeconds;
+float4 _Guards[4], _Targets[4];
+int _HasTrailOffsets;
+Texture2D<float4> _Coverage;
+SamplerState sampler_Coverage;
+Texture2D<float4> _Sky;
+SamplerState sampler_Sky;
+Texture2D<float4> _Zones, _Sites, _Original;
+SamplerState sampler_Zones;
+
+#if defined(TIDE_RASTER)
+Texture2D<float4> _CellTex, _OffsetTex, _NoiseTex;
+
+// Texture2D.SetPixelData copies the simulation's uint[] directly to an
+// unmipped RGBA8 texture. Rebuild all 32 bits, including the wrapped clock.
+uint UnpackWord(float4 bytes)
+{
+    uint4 b = (uint4)round(bytes * 255.0);
+    return b.x | (b.y << 8u) | (b.z << 16u) | (b.w << 24u);
+}
+
+uint CellAt(int2 p) { return UnpackWord(_CellTex.Load(int3(p,0))); }
+uint OffsetWord(uint index)
+{
+    uint width = (uint)_Size >> 2u;
+    return UnpackWord(_OffsetTex.Load(int3(index % width, index / width, 0)));
+}
+#else
+StructuredBuffer<uint> _Cells;
+StructuredBuffer<uint> _TrailOffsets;
+uint CellAt(int2 p) { return _Cells[p.y * _Size + p.x]; }
+uint OffsetWord(uint index) { return _TrailOffsets[index]; }
+#endif
+
+// Do the boundary arithmetic in floating point. The GLES compiler can
+// otherwise lower the upper bound to an unsigned 0xffffffff add and
+// make every neighbour query resolve to the same corner on SwiftShader.
+int2 GridPoint(float2 p) { return int2(clamp(p, 0, float(_Size) - .5)); }
+
+uint Owner(float2 at)
+{
+    int2 p = GridPoint(at);
+#if defined(TIDE_RASTER)
+    return (uint)round(_CellTex.Load(int3(p,0)).r * 255.0) & 7u;
+#else
+    return CellAt(p) & 7u;
+#endif
+}
+
+float4 Channel(uint owner)
+{
+    return float4(owner == 1u, owner == 2u, owner == 3u, owner == 4u);
+}
+
+float3 Pigment(float4 teams)
+{
+    return teams.x * float3(1,.08,.313) + teams.y * float3(.11,1,.55)
+         + teams.z * float3(.16,.54,1) + teams.w * float3(1,.68,.16);
+}
+
+// Downsample team coverage for a broad, low-intensity glow. Ownership
+// and the actual one-cell outline remain at full resolution.
+float4 ReduceAt(int2 tile)
+{
+    int2 p = tile * 4;
+    float4 sum = 0;
+    [unroll] for (int y=0; y<4; ++y)
+    [unroll] for (int x=0; x<4; ++x)
+        sum += Channel(Owner(p + int2(x,y)));
+    return sum / 16;
+}
+
+float4 Pair(float2 uv, float2 d)
+{
+    return _Coverage.SampleLevel(sampler_Coverage, uv+d, 0)
+         + _Coverage.SampleLevel(sampler_Coverage, uv-d, 0);
+}
+
+float4 Blur(int2 p, float2 axis)
+{
+    float2 uv = (float2(p)+.5) * (4.0 / _Size);
+    // Keep the visible front close to where bullets actually start spending HP.
+    float2 d = axis * (3.0 / _Size);
+    return _Coverage.Load(int3(p,0)) * 0.080082716
+        + Pair(uv,d*1.485004) * 0.152422636
+        + Pair(uv,d*3.465057) * 0.125042694
+        + Pair(uv,d*5.445221) * 0.087553065
+        + Pair(uv,d*7.425557) * 0.052321914
+        + Pair(uv,d*9.406127) * 0.026686282
+        + Pair(uv,d*11.386986) * 0.011616509
+        + Pair(uv,d*13.368188) * 0.004315541;
+}
+
+float4 BlurDetail(int2 p)
+{
+    float4 broad = Blur(p,float2(0,1));
+    float4 detail = _Original.Load(int3(p,0));
+    // Preserve small variations along the rim without drawing parallel
+    // outlines around every single cell of a machine-gun track.
+    return broad * (.968 + .064 * detail);
+}
+
+float2 Hash22(float2 p)
+{
+    float3 q = frac(p.xyx * float3(.1031,.1030,.0973));
+    q += dot(q,q.yzx + 33.33);
+    return frac((q.xx+q.yz)*q.zy);
+}
+
+float2 Noise(float2 p)
+{
+    float2 i = floor(p), f = frac(p);
+    f = f*f*(3-2*f);
+    return lerp(lerp(Hash22(i),Hash22(i+float2(1,0)),f.x),
+                lerp(Hash22(i+float2(0,1)),Hash22(i+1),f.x),f.y) - .5;
+}
+
+float Peak(float4 v) { return max(max(v.x,v.y),max(v.z,v.w)); }
+
+static const float NeutralThreshold = .26;
+
+uint Land(float4 c)
+{
+    float best = Peak(c);
+    if (best < NeutralThreshold) return 0u;
+    return c.x == best ? 1u : c.y == best ? 2u : c.z == best ? 3u : 4u;
+}
+
+int2 Tile(float2 p) { return int2(clamp(p, 0, _Size * .25 - .5)); }
+
+float4 SeedAt(int2 p)
+{
+    float4 c = _Zones.Load(int3(p,0));
+    uint owner = Land(c);
+    const float2 offsets[4] = { float2(1,0),float2(0,1),float2(-1,0),float2(0,-1) };
+    // Store the sub-texel location of the neighbouring colour transition.
+    float4 site = float4(0,0,0,0);
+    [unroll] for (int i = 0; i < 4; ++i)
+    {
+        float2 d = offsets[i];
+        float4 other = _Zones.Load(int3(Tile(p+d),0));
+        uint rival = Land(other);
+        if (owner == rival) continue;
+        float4 mask = Channel(owner) - Channel(rival);
+        float threshold = rival == 0u ? NeutralThreshold : (owner == 0u ? -NeutralThreshold : 0);
+        float fraction = saturate((dot(c,mask) - threshold) / max(.00001,dot(c-other,mask)));
+        bool contested = owner != 0u && rival != 0u;
+        // Dim the wide halo around hairline incursions and small islands.
+        // The boundary itself still follows the changing colour weights.
+        float4 dx = _Zones.Load(int3(Tile(p+float2(4,0)),0)) - _Zones.Load(int3(Tile(p-float2(4,0)),0));
+        float4 dy = _Zones.Load(int3(Tile(p+float2(0,4)),0)) - _Zones.Load(int3(Tile(p-float2(0,4)),0));
+        float contrast = length(float2(dot(dx,mask),dot(dy,mask)));
+        float weight = contested ? .44+.56*smoothstep(.14,.90,contrast) : .42;
+        if (weight > site.z) site = float4(float2(p)+.5 + fraction*d, weight, 1);
+    }
+    return site;
+}
+
+// The 250 x 250 search grid fits in two byte channels. Retain four
+// fractional bits per axis in B and use A for the nonzero site weight.
+// This lets GLES run every pass in a plain, filterable RGBA8 surface.
+#if defined(TIDE_RASTER)
+float4 PackSite(float4 site)
+{
+    float2 fixedPoint = round(site.xy * 16.0);
+    float2 whole = floor(fixedPoint / 16.0);
+    float2 part = fixedPoint - whole * 16.0;
+    return float4(whole / 255.0, (part.x + 16.0 * part.y) / 255.0, site.z);
+}
+#endif
+
+float4 SiteAt(float2 p)
+{
+    float4 site = _Sites.Load(int3(Tile(p),0));
+#if defined(TIDE_RASTER)
+    float3 b = round(site.xyz * 255.0);
+    float high = floor(b.z / 16.0);
+    float2 part = float2(b.z - 16.0 * high, high);
+    return float4(b.xy + part / 16.0, site.w, site.w > 0 ? 1.0 : 0.0);
+#else
+    return site;
+#endif
+}
+
+// Jump flooding computes a bounded distance transform in six short passes.
+float4 JumpAt(int2 p)
+{
+    float4 best = 0;
+    float shortest = 4096;
+    [unroll] for (int y=-1; y<=1; ++y)
+    [unroll] for (int x=-1; x<=1; ++x)
+    {
+        float4 site = SiteAt(p + float2(x,y)*_Stride);
+        float2 delta = site.xy - (float2(p)+.5);
+        float d2 = dot(delta,delta);
+        if (site.w > 0 && d2 < shortest) { shortest = d2; best = site; }
+    }
+    return best;
+}
+
+float2 EdgeSample(int2 tile, float2 pos)
+{
+    float4 s = SiteAt(tile);
+    return s.w > 0 ? float2(length(pos-s.xy*4),s.z) : float2(300,0);
+}
+
+// The panorama continues behind both playfields. Its horizon and the
+// accretion disc stay registered to the board, even during a display change.
+float3 Sky(float2 pos, float3 tint, float rim)
+{
+    float t = _Tick / 60.0;
+    float2 p = pos - _Size*.5;
+    float2 uv = float2(.735,.516) + p * float2(.529,-.94) / _Size;
+    float3 sky = _Sky.SampleLevel(sampler_Sky, uv, 0).rgb;
+    float luma = dot(sky, float3(.24,.62,.14));
+    float owned = max(tint.r,max(tint.g,tint.b));
+    sky = lerp(sky * float3(.78,.81,.96), sky*.42 + luma*tint*.61, owned);
+
+    // Small currents in the tilted accretion disc, lit from one side.
+    float2 lane = float2(dot(p,float2(.97,-.243)), dot(p,float2(.243,.97)));
+    float2 plane = lane * float2(1,5.8);
+    float r = length(plane);
+    float a = atan2(plane.y,plane.x);
+    float path = a * 3 - t * 1.2 + .032*r;
+    float waves = .5 + .5*sin(path + .84*sin(2*path + 1.9*r));
+    float stream = (1-smoothstep(120,505,r))*smoothstep(35,100,r)*waves;
+    float3 gold = float3(1,.7,.34), blue = float3(.28,.65,1);
+    float3 ice = lerp(blue, gold, 1-smoothstep(-155,35,lane.x));
+    float3 accent = lerp(ice,tint,.55*owned);
+    sky *= .91 + .18*stream;
+    sky += accent * stream * (.056 + .22*luma);
+    float dist = length(p);
+    float flare = exp(-.034*abs(dist-102)) * (.5+.5*cos(atan2(p.y,p.x)*3 - t*1.15));
+    sky += accent * (.10*flare);
+    // Engraved orbital paths and sparse astrolabe marks replace the flat grid.
+    float tracks = min(abs(dist-213), abs(dist-389));
+    float marks = abs(frac(atan2(p.y,p.x)*(120/6.2831853)+.5)-.5);
+    float ring = (1-smoothstep(.18,1.36,tracks))*.038;
+    ring += (1-smoothstep(.024,.078,marks))*(1-smoothstep(1,5,tracks))*.083;
+    sky += (.57 + .43*accent) * ring;
+    // Reserve white for live projectiles. Keep the bright sky behind the ink.
+    float focus = 1-smoothstep(118,235,dist);
+    return sky * (.92 - .44*owned - .21*rim + .26*focus) / (1 + .91*luma);
+}
+
+// Displacement only depends on the grid position. The mobile path
+// computes it once and stores its two fields in one UNorm texture.
+float2 Displacement(float2 pos)
+{
+    return Noise(pos*.042)*7 + Noise(pos*.105)*5 + Noise(pos*.24)*2;
+}
+
+float3 Territory(float2 pos, out uint team, out float3 tint, out float rim)
+{
+#if defined(TIDE_RASTER)
+    float4 noise = _NoiseTex.Load(int3((int2)pos,0)) - .5;
+    float2 flow = noise.xy*14;
+    float2 broad = noise.zw;
+#else
+    float2 flow = Displacement(pos);
+    float2 broad = Noise(pos*.014);
+#endif
+    float2 q = pos + flow;
+    float4 amount = _Zones.SampleLevel(sampler_Zones,q/_Size,0);
+    team = Land(amount);
+    tint = Pigment(Channel(team));
+    float2 tile = q*.25-.5;
+    int2 c = int2(floor(tile));
+    float2 f = frac(tile);
+    float2 measure = lerp(
+        lerp(EdgeSample(c,q), EdgeSample(c+int2(1,0),q),f.x),
+        lerp(EdgeSample(c+int2(0,1),q), EdgeSample(c+int2(1,1),q),f.x),f.y);
+    float d = measure.x;
+    float strength = measure.y;
+    float depth = d / (.94+.38*broad.x);
+    float time = _Tick/60.0;
+    float current = sin(pos.x*.021 + pos.y*.028 + 4*broad.y - time*1.31);
+    float light = .38*exp(-depth*.044) + .17*exp(-depth*.015);
+    float filigree = .5+.5*sin(depth*.46 + 2.4*broad.x + 1.18*current - time*1.9);
+    light += (.054 + .11*filigree*filigree)*exp(-depth*.042);
+    rim = (1-smoothstep(.35,3.7,depth))*strength;
+    float3 bg = float3(.005,.009,.026);
+    if (team == 0) return bg + Pigment(amount)*.35;
+    // Strand detail is concentrated in the first few dozen cells of the
+    // front. Deep territory remains dark enough for the collectible lights.
+    float glow = exp(-depth*.021);
+    float filament = abs(sin(depth*.109 + 2.1*broad.y + .78*current));
+    float veins = pow(1-filament,5)*glow;
+    float horizon = smoothstep(88,104,length(pos-_Size*.5));
+    float3 base = tint * (.103 + .034*broad.y + .009*current) * (.56+.44*horizon) + bg;
+    float3 edge = tint * (light*strength + .24*rim + .15*veins);
+    edge += (tint*.47+.53)*(.77*rim + .09*strength*exp(-d*.066));
+    // Brilliant points periodically light the front. Their motion follows
+    // the territory boundary instead of drifting across neutral space.
+    float sparks = saturate(3.8*Noise(pos*.105 + time*.51).x - .52);
+    edge += (tint+.42)*sparks*sparks * .58 * strength*exp(-depth*.087);
+    return base + edge;
+}
+
+// Only the soft field is filtered. A real incursion can be one cell wide
+// and must keep its own colour even when the surrounding field is brighter.
+float3 GuardDetail(float2 pos, uint owner, uint field, float3 col)
+{
+    // Guard circles stay within their home quadrants.
+    uint t = (pos.x >= _Size*.5 ? 1u : 0u) + (pos.y >= _Size*.5 ? 2u : 0u);
+    float3 guard = _Guards[t].xyz;
+    float2 d = pos - guard.xy;
+    if (guard.z < 0) return col;
+    float beyond = length(d) - sqrt(guard.z);
+    const float feather = 12;
+    if (beyond >= feather) return col;
+
+    uint home = t + 1u;
+    bool enemy = owner != 0u && owner != home;
+    if (owner != field && (enemy || (field != 0u && field != home)))
+    {
+        float3 dye = Pigment(Channel(owner));
+        // Keep the field's light gradient across narrow strips of land.
+        float light = saturate(max(max(col.r,col.g),col.b));
+        float3 exact = enemy ? dye*(.50 + .30*light) + .03 :
+                       owner == home ? dye*(.16 + .42*light) + .02 : float3(.014,.038,.068);
+        // Merge back into the normal soft outline only outside the circle.
+        col = lerp(exact, col, smoothstep(0, feather, beyond));
+    }
+
+    // A small coloured glint keeps the active cell legible after downscaling.
+    // Its position and colour come from the post-impact grid on this tick.
+    float3 target = _Targets[t].xyz;
+    float2 delta = pos - target.xy;
+    float dd = dot(delta,delta);
+    if (target.z > 0 && dd < 100)
+    {
+        float3 hue = Pigment(Channel((uint)target.z));
+        float glow = .48 * exp(-dd*.048);
+        col = lerp(col, hue, glow);
+        col = lerp(col, hue + .07, 1-smoothstep(1, 9, dd));
+    }
+    return col;
+}
+
+// A few soft glints drift through the coloured field. This is background
+// light only, masked by the local palette and independent of battle state.
+float3 Glints(float2 p, float3 tint)
+{
+    float2 q = p / 230;
+    float2 h = Hash22(floor(q)+.357);
+    float t = frac(h.x*13.7 + _Tick*(.003+.0037*h.y));
+    float2 axis = float2(cos(6.283*h.x),sin(6.283*h.x));
+    float2 offset = (frac(q)-.5)*230 - axis*((t-.43)*176);
+    float along = dot(offset,axis);
+    float across = dot(offset,float2(-axis.y,axis.x));
+    float shaft = saturate(1+along/52) * exp(-across*across*1.28) * step(along,0);
+    float rr = dot(offset,offset);
+    float flare = exp(-rr*.31) + .25*exp(-rr*.008);
+    return tint * (.55*shaft+flare) * smoothstep(.23,.51,t)*(1-smoothstep(.60,.91,t))*h.y;
+}
+
+float3 Stars(float2 pos, float3 tint, float rim)
+{
+    float2 uv = pos / 47;
+    float2 key = floor(uv);
+    float2 h = Hash22(key+71);
+    float2 delta = (frac(uv)-.19-.62*Hash22(key+1.94))*47;
+    float d2 = dot(delta,delta);
+    float pulse = .70+.30*sin(h.y*43+_Tick*(.013+.026*h.x));
+    float power = smoothstep(.62,.99,h.x) * pulse * .66;
+    float core = 1.28*exp(-d2*.54) + .14*exp(-d2*.105);
+    float3 shine = .36*exp(-d2*.018) * (tint + .17);
+    return power * (1+.41*rim) * (core*(.94+tint*.52) + shine);
+}
+
+float Thread(uint cell)
+{
+    return ((cell >> 6) & 15u) / 15.0;
+}
+
+// Territory.cs stores the low 22 bits of the last passage tick.
+float TrailAge(uint cell)
+{
+    return (((uint)_Tick - (cell >> 10)) & 0x3fffffu) / 60.0;
+}
+
+uint TrailTeam(uint index, uint owner)
+{
+    if (_HasTrailOffsets == 0) return owner;
+    uint offset = (OffsetWord(index >> 4u) >> (2u * (index & 15u))) & 3u;
+    return ((owner - 1u + offset) & 3u) + 1u;
+}
+
+void StormNeighbour(float2 at, uint owner, inout float youngest, inout float ink, inout uint shooter)
+{
+    int2 p = GridPoint(at);
+    uint index = p.y * _Size + p.x;
+    uint cell = CellAt(p);
+    if ((cell & 63u) != (owner | 16u)) return;
+    youngest = min(youngest, TrailAge(cell));
+    float fringe = Thread(cell) * .87;
+    if (fringe > ink)
+    {
+        ink = fringe;
+        shooter = TrailTeam(index,owner);
+    }
+}
+
+float4 RenderAt(int2 p)
+{
+    float2 pos = p+.5;
+    float3 tint;
+    float rim;
+    uint field;
+    float3 col = Territory(pos,field,tint,rim);
+    col += Sky(pos,tint,rim);
+    uint index = p.y * _Size + p.x;
+    uint cell = CellAt(p);
+    uint owner = cell & 7u, kind = (cell >> 3) & 7u;
+    uint shooter = kind == 0u ? owner : TrailTeam(index,owner);
+    float3 dye = Pigment(Channel(shooter));
+    float age = TrailAge(cell);
+    float ink = Thread(cell);
+    if (owner != 0 && (kind == 2u || kind == 0u))
+    {
+        // A subpixel fringe widens the luminous thread. Take the sample's
+        // own timestamp, and clip it where a different team has captured.
+        if (kind == 0u) age = 100;
+        StormNeighbour(p+float2(1,0),owner,age,ink,shooter);
+        StormNeighbour(p-float2(1,0),owner,age,ink,shooter);
+        StormNeighbour(p+float2(0,1),owner,age,ink,shooter);
+        StormNeighbour(p-float2(0,1),owner,age,ink,shooter);
+        dye = Pigment(Channel(shooter));
+        float t = saturate(age/_TrailSeconds.y);
+        float hot = exp(-age*2.1);
+        float striation = .5+.5*sin(age*13.4 + pos.y*.021 + pos.x*.024);
+        float opacity = (.42+.19*hot-.16*t+.15*striation)*(1-smoothstep(.6,1,t));
+        col = lerp(col, max(col,dye*(.76+.25*hot)+.07*hot+.08*rim),ink*opacity);
+    }
+    else if (kind == 4u && age < _TrailSeconds.z)
+    {
+        float fade = 1-smoothstep(.07,_TrailSeconds.z,age);
+        // Preserve the nebula below the orb wake. Heat flows down the two
+        // sides of the track rather than filling it with a solid colour.
+        float2 swirl = Noise(pos*.027+age*.43);
+        float strand = sin(28*ink + 3.5*swirl.x + age*5.3 + swirl.y*7);
+        float heat = smoothstep(.66,1,ink);
+        float energy = .12+.38*heat+.14*swirl.y+.12*strand*strand;
+        col += fade*((.058+.78*dye)*energy + (.08+.28*dye)*exp(-age*3.7));
+    }
+    else if (kind == 3u)
+    {
+        float heat = (1-smoothstep(0,_TrailSeconds.x,age))*ink;
+        col = lerp(col,max(col,dye*.83),.64*heat);
+        col += (.13+.33*dye)*heat*exp(-age*3);
+    }
+    else if (kind == 1u)
+        col += dye * (ink*.27*(1-smoothstep(0,.34,age)));
+
+    // Once the map fills, the simulated lights replace the decorative stars.
+    if (!_Collecting) col += Stars(pos,tint,rim) + Glints(pos,tint);
+    col = GuardDetail(pos,owner,field,col);
+    return float4(saturate(col),1);
+}

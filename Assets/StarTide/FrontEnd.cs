@@ -5,7 +5,7 @@ namespace Tide
 {
     public sealed partial class TideGame
     {
-        private enum Page { Title, Teams, Guide, Settings, Pause, Leave, Quit, Launch, Match, Lab }
+        private enum Page { Title, Teams, Guide, Settings, Pause, Leave, Quit, Launch, Match, Lab, Replay, NewSeed }
         private Page _page;
         private int _selection, _hoverRow = -1, _player = -1, _focusTarget = -1;
         private int _music, _effects, _startSpeed, _particles;
@@ -18,24 +18,27 @@ namespace Tide
         private static readonly Color[] SideColors = {
             new Color(1,.36f,.46f), new Color(.29f,1,.66f), new Color(.32f,.76f,1), new Color(1,.78f,.27f) };
         private static readonly Rect FullButton = new Rect(743, 14, 91, 24);
-        private static readonly Rect MuteButton = new Rect(712, 14, 26, 24);
-        private static readonly Rect BackButton = new Rect(595, 83, 27, 27);
+        private static Rect MuteButton => MobileUI ? new Rect(724, 14, 108, 48) : new Rect(712, 14, 26, 24);
+        private static Rect BackButton => MobileUI ? new Rect(583, 78, 41, 40) : new Rect(595, 83, 27, 27);
+        private bool ConfirmDialog => _page == Page.Quit || _page == Page.Leave || _page == Page.Replay || _page == Page.NewSeed;
         private const string Pref = "StarTide.";
         private float PageAge => Time.unscaledTime - _openedAt;
 
-        private void SetupFrontEnd()
+        private void SetupFrontEnd(string[] args)
         {
-            string[] args = Environment.GetCommandLineArgs();
             _qa = Array.IndexOf(args, "-tideQA") >= 0;
-            _music = Mathf.Clamp(PlayerPrefs.GetInt(Pref + "Music", 8), 0, 10);
-            _effects = Mathf.Clamp(PlayerPrefs.GetInt(Pref + "Effects", 8), 0, 10);
-            _startSpeed = Mathf.Clamp(PlayerPrefs.GetInt(Pref + "Speed", 1), 0, 3);
-            _particles = Mathf.Clamp(PlayerPrefs.GetInt(Pref + "Particles", 2), 0, ParticleLabels.Length-1);
+            // A phone preview on Windows must not inherit desktop preferences.
+            int Setting(string name, int fallback) =>
+                _qa && MobileUI ? fallback : PlayerPrefs.GetInt(Pref + name, fallback);
+            _music = Mathf.Clamp(Setting("Music", 8), 0, 10);
+            _effects = Mathf.Clamp(Setting("Effects", 8), 0, 10);
+            _startSpeed = Mathf.Clamp(Setting("Speed", 1), 0, 3);
+            _particles = Mathf.Clamp(Setting("Particles", MobileUI ? 1 : 2), 0, ParticleLabels.Length-1);
             _muted = !_qa && PlayerPrefs.GetInt(Pref + "Muted", 0) == 1;
             _sound.Muted = _muted;
             _sound.Levels(_music, _effects);
             _lastFull = Screen.fullScreen;
-            if (!Application.isEditor && !Array.Exists(args, a => a.StartsWith("-screen-", StringComparison.OrdinalIgnoreCase)))
+            if (!MobileUI && !Application.isEditor && !Array.Exists(args, a => a.StartsWith("-screen-", StringComparison.OrdinalIgnoreCase)))
                 SetDisplay(_qa || PlayerPrefs.GetInt(Pref + "Fullscreen", 1) == 1, false);
             CreateMenuArt();
         }
@@ -44,12 +47,28 @@ namespace Tide
         {
             if (_qa || Application.isEditor) return;
             PlayerPrefs.SetInt(Pref + key, value);
+            if (_volumeDrag >= 0)
+            {
+                _volumeDirty = true;
+                return;
+            }
             PlayerPrefs.Save();
+        }
+
+        private bool _volumeDirty;
+
+        // Audition every change but only flush the final slider value to disk.
+        private void EndVolumeDrag()
+        {
+            _volumeDrag = -1;
+            if (!_volumeDirty) return;
+            PlayerPrefs.Save();
+            _volumeDirty = false;
         }
 
         private void SetDisplay(bool full, bool remember)
         {
-            if (Application.isEditor) return;
+            if (Application.isEditor || MobileUI) return;
             var display = Screen.mainWindowDisplayInfo;
             int w = display.width > 0 ? display.width : Screen.currentResolution.width;
             int h = display.height > 0 ? display.height : Screen.currentResolution.height;
@@ -84,31 +103,28 @@ namespace Tide
             _hoverRow = -1;
             _openedAt = _selectionAt = Time.unscaledTime;
             _paused = _battle != null && page != Page.Match;
-            _previousPointer = LogicalPointer();
+            _previousPointer = MobileUI ? NoPointer : CanvasPoint(Input.mousePosition);
+            EndVolumeDrag();
+            _aimGesture = false;
             if (page == Page.Match) _hasLastMouse = false;
-        }
-
-        private static Vector2 LogicalPointer()
-        {
-            ComputeViewport(out float s, out float x, out float y);
-            var p = Input.mousePosition;
-            return new Vector2(p.x - x, Screen.height - p.y - y) / Mathf.Max(s, .001f);
         }
 
         private int Rows => _page switch {
             Page.Title => TitleLabels.Length, Page.Pause => LabPlaying ? 5 : 4, Page.Settings => OptionLabels.Length+1, Page.Teams => 4,
-            Page.Quit or Page.Leave => 2, _ => 1
+            _ => ConfirmDialog ? 2 : 1
         };
 
         private Rect Row(int i)
         {
             switch (_page)
             {
-                case Page.Title: return new Rect(69, 190 + i * 41, 199, 34);
+                case Page.Title: return MobileUI ? new Rect(55, 155 + i * 52, 232, 46) : new Rect(69, 190 + i * 41, 199, 34);
                 case Page.Teams: return new Rect(249 + i * 91, 191, 81, 110);
                 case Page.Settings: return new Rect(266, 137 + i * 39, 320, 33);
                 case Page.Pause: return LabPlaying ? new Rect(313, 155 + i * 40, 226, 33) : new Rect(313, 168 + i * 47, 226, 36);
                 case Page.Quit:
+                case Page.Replay:
+                case Page.NewSeed:
                 case Page.Leave: return new Rect(272 + i * 160, 266, 148, 36);
                 default: return new Rect(336, 337, 180, 33);
             }
@@ -123,6 +139,8 @@ namespace Tide
                 case Page.Pause: TogglePause(); break;
                 case Page.Quit: OpenPage(Page.Title, 5); break;
                 case Page.Leave: OpenPage(Page.Pause, 3); break;
+                case Page.Replay:
+                case Page.NewSeed: OpenPage(Page.Match); break;
                 case Page.Teams: OpenPage(Page.Title); break;
                 case Page.Settings: OpenPage(_battle == null ? Page.Title : Page.Pause, _battle == null ? 4 : 1); break;
                 case Page.Guide: OpenPage(_battle == null ? Page.Title : Page.Pause, _battle == null ? 3 : 2); break;
@@ -143,12 +161,12 @@ namespace Tide
             bool enter = Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter);
             bool alt = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
             // Unity handles Alt+Enter. Adopt the result after its asynchronous window change.
-            if (!Application.isEditor && Time.unscaledTime >= _displaySettle && _lastFull != Screen.fullScreen)
+            if (!MobileUI && !Application.isEditor && Time.unscaledTime >= _displaySettle && _lastFull != Screen.fullScreen)
                 SetDisplay(Screen.fullScreen, true);
             if (alt && enter) return true;
-            if (Input.GetKeyDown(KeyCode.F11)) ToggleFullscreen();
+            if (!MobileUI && Input.GetKeyDown(KeyCode.F11)) ToggleFullscreen();
             if (Input.GetKeyDown(KeyCode.M) && _labEdit == null) ToggleMute();
-            _pointer = LogicalPointer();
+            ReadPointer();
             if (_page == Page.Lab) { UpdateLab(enter); return true; }
             if (_page == Page.Match) return false;
             if (_page == Page.Launch)
@@ -157,30 +175,35 @@ namespace Tide
                 {
                     SetSpeedIndex(_startSpeed);
                     StartSession(GeneratePositiveSeed(), 0);
+                    if (_pauseAfterLaunch) { _pauseAfterLaunch = false; OpenPage(Page.Pause); }
                 }
                 return true;
             }
 
-            bool click = Input.GetMouseButtonDown(0);
-            if (Input.GetKeyDown(KeyCode.Escape) || Input.GetMouseButtonDown(1)
-                || (_page != Page.Title && _page != Page.Quit && _page != Page.Leave && click && BackButton.Contains(_pointer)))
+            bool click = PointerDown;
+            if (BackPressed || (_page != Page.Title && !ConfirmDialog && click && BackButton.Contains(_pointer)))
             {
                 GoBack();
                 return true;
             }
             if (_page == Page.Title && click)
             {
-                if (FullButton.Contains(_pointer)) { ToggleFullscreen(); return true; }
+                if (!MobileUI && FullButton.Contains(_pointer)) { ToggleFullscreen(); return true; }
                 if (MuteButton.Contains(_pointer)) { ToggleMute(); return true; }
             }
             if (_page == Page.Pause && Input.GetKeyDown(KeyCode.Space)) { TogglePause(); return true; }
+            if (MobileUI && _page == Page.Settings && HandleVolumeDrag()) return true;
 
             bool moved = (_pointer - _previousPointer).sqrMagnitude > .25f;
             if (moved) _previousPointer = _pointer;
             _hoverRow = -1;
             for (int i = 0; i < Rows; i++)
-                if (Row(i).Contains(_pointer)) { _hoverRow = i; break; }
-            if ((moved || click) && _hoverRow >= 0) SelectRow(_hoverRow);
+            {
+                Rect hit = Row(i);
+                if (MobileUI) { hit.y -= 3; hit.height += 6; }
+                if (hit.Contains(_pointer)) { _hoverRow = i; break; }
+            }
+            if ((moved && !MobileUI || click) && _hoverRow >= 0) SelectRow(_hoverRow);
 
             int delta = Input.GetKeyDown(KeyCode.UpArrow) || Input.GetKeyDown(KeyCode.W) ? -1 :
                         Input.GetKeyDown(KeyCode.DownArrow) || Input.GetKeyDown(KeyCode.S) ? 1 : 0;
@@ -190,7 +213,8 @@ namespace Tide
             if (side != 0) delta = side;
             if (delta != 0) SelectRow((_selection + delta + Rows) % Rows);
             if (click && _hoverRow >= 0 || enter || Input.GetKeyDown(KeyCode.Space))
-                ConfirmRow(click && _pointer.x < Row(_selection).x + 236 ? -1 : 1);
+                ConfirmRow(click && _pointer.x < Row(_selection).x + 236 &&
+                           (!MobileUI || _pointer.x >= Row(_selection).x + 145) ? -1 : 1);
             return true;
         }
 
@@ -229,11 +253,16 @@ namespace Tide
                     break;
                 case Page.Guide: GoBack(); break;
                 case Page.Quit:
-                    if (_selection == 0) Application.Quit(); else GoBack();
+                    if (_selection == 0) RequestExit(); else GoBack();
                     break;
                 case Page.Leave:
                     if (_selection == 1) { GoBack(); break; }
                     ReturnHome();
+                    break;
+                case Page.Replay:
+                case Page.NewSeed:
+                    if (_selection == 1) { GoBack(); break; }
+                    StartSession(_page == Page.Replay ? _seed : GeneratePositiveSeed(), 0f);
                     break;
             }
         }
@@ -250,7 +279,7 @@ namespace Tide
         {
             switch (option)
             {
-                case 0: ToggleFullscreen(); break;
+                case 0: if (MobileUI) ToggleMute(); else ToggleFullscreen(); break;
                 case 1: _music = Mathf.Clamp(_music + delta, 0, 10); SaveOption("Music", _music); break;
                 case 2: _effects = Mathf.Clamp(_effects + delta, 0, 10); SaveOption("Effects", _effects); break;
                 case 3: _startSpeed = (_startSpeed + delta + Speeds.Length) % Speeds.Length;
@@ -286,15 +315,18 @@ namespace Tide
 
         private static readonly string[] ReportActions = { "对局名次", "五维表现", "火力战报", "再来一局", "主菜单" };
         private int CurrentReport => (int)(_resultsElapsed / Results.PageDuration) % 3;
-        private static Rect ReportButton(int index) => new Rect(170 + index*101 + (index >= 3 ? 17 : 0), 439, 94, 27);
+        private static Rect ReportButton(int index) => MobileUI
+            ? new Rect(67 + index*142 + (index >= 3 ? 18 : 0), 427, 132, 43)
+            : new Rect(170 + index*101 + (index >= 3 ? 17 : 0), 439, 94, 27);
 
         private void UpdateReport()
         {
             _resultsElapsed += Mathf.Min(.1f, Time.unscaledDeltaTime);
+            if (MobileUI) _hudVisible = true;
             int next = -1;
             if (Input.GetKeyDown(KeyCode.LeftArrow)) next = (CurrentReport + 2) % 3;
             if (Input.GetKeyDown(KeyCode.RightArrow)) next = (CurrentReport + 1) % 3;
-            if (_hudVisible && Input.GetMouseButtonDown(0))
+            if (_hudVisible && PointerDown)
                 for (int i = 0; i < ReportActions.Length; i++)
                     if (ReportButton(i).Contains(_pointer)) next = i;
             if (next < 0) return;
@@ -310,6 +342,7 @@ namespace Tide
             if (_battle.winner >= 0 || !_battle.bases[_player].alive)
             {
                 _battle.aimPoint = null;
+                _aimGesture = false;
                 return;
             }
             MatchViewport(out float fit, out var origin);
@@ -317,19 +350,20 @@ namespace Tide
             bool inside = p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1 && _hoverBtn < 0;
             if (release || (_focusTarget >= 0 && !_battle.bases[_focusTarget].alive))
                 _focusTarget = -1;
+            if (MobileUI) ReadAimGesture(inside, out select);
             if (inside && select)
             {
                 _focusTarget = -1;
                 for (int i = 0; i < 4; i++)
                     if (i != _player && !_battle.Allied(i,_player) && _battle.bases[i].alive && (p - _battle.bases[i].p).sqrMagnitude < .013f)
                     {
-                        _focusTarget = i;
-                        _sound.MenuSound(true);
+                        _focusTarget = MobileUI && _lockedBeforeTouch == i ? -1 : i;
+                        _sound.MenuSound(_focusTarget >= 0);
                         break;
                     }
             }
             _battle.aimPoint = _focusTarget >= 0 ? _battle.bases[_focusTarget].p :
-                               inside ? p : (Vector2?)null;
+                               inside && (!MobileUI || _aimGesture) ? p : (Vector2?)null;
         }
     }
 }

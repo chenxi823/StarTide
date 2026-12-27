@@ -22,13 +22,33 @@ namespace Tide
         private const float RefH = 480f;
         private const float MatchWidth = ArenaView.OriginX + ArenaView.Size + ArenaView.MeterWidth;
 
-        // Menus and controls retain their original canvas. The match has two
-        // extra columns outside the square arena. Use the same fit for aiming.
+        // The backdrop can extend under the cutout. Gameplay, controls and
+        // hit testing all use the same safe rectangle in top-left coordinates.
+        private static Rect PlayArea()
+        {
+            float w = Mathf.Max(1, Screen.width), h = Mathf.Max(1, Screen.height);
+            if (MobileUI)
+            {
+                Rect safe = Screen.safeArea;
+#if UNITY_STANDALONE
+                if (_qaSafeArea.HasValue) safe = _qaSafeArea.Value;
+#endif
+                if (safe.width > 0 && safe.height > 0 && safe.xMin >= 0 && safe.yMin >= 0 &&
+                    safe.xMax <= w && safe.yMax <= h)
+                    return new Rect(safe.x, h - safe.yMax, safe.width, safe.height);
+            }
+            return new Rect(0, 0, w, h);
+        }
+
+        // Include the two meter columns plus a separate strip for touch
+        // controls. The arena keeps its square shape even on a tablet.
         private static void MatchViewport(out float scale, out Vector2 offset)
         {
-            ComputeViewport(out float uiScale, out _, out _);
-            scale = Mathf.Min(Screen.width / MatchWidth, Screen.height / RefH) / uiScale;
-            offset = new Vector2(RefW - MatchWidth * scale, RefH * (1f - scale)) * .5f;
+            Rect area = PlayArea();
+            float uiScale = Mathf.Min(area.width / RefW, area.height / RefH);
+            float rail = MobileUI && _instance != null && _instance._hudVisible ? MobileRailWidth : 0f;
+            scale = Mathf.Min((area.width - rail * uiScale) / MatchWidth, area.height / RefH) / uiScale;
+            offset = new Vector2(RefW + rail - MatchWidth * scale, RefH * (1f - scale)) * .5f;
         }
 
         private const float BattleDt = 1f / 60f;
@@ -130,7 +150,19 @@ namespace Tide
 
             Application.targetFrameRate = 60;
             QualitySettings.vSyncCount = 0;
+            // Keep the renderer alive behind Android's first immersive-mode
+            // prompt. A hidden activity is paused by Android. Losing focus
+            // already pauses the match through SuspendMobileInput().
             Application.runInBackground = true;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            Input.backButtonLeavesApp = false;
+            SetAndroidBack(true);
+            // Request a smaller app surface on a CPU rasterizer only. Keep
+            // the display, aspect ratio and native phone resolutions intact.
+            if (StarFluid.SoftwareRaster && Screen.height > 648 && Screen.width > Screen.height)
+                Screen.SetResolution(Mathf.RoundToInt(648f * Screen.width / Screen.height), 648, true);
+#endif
+            if (MobileUI) Input.simulateMouseWithTouches = false;
 
             ConfigureCamera();
             BuildUiResources();
@@ -139,8 +171,14 @@ namespace Tide
             int seed = GeneratePositiveSeed();
             float seekSeconds = 0f;
             float cliSpeed = -1f;
-            ParseCommandLine(ref seed, ref cliSpeed, ref seekSeconds);
-            _hudVisible = Array.IndexOf(Environment.GetCommandLineArgs(), "-hideHud") < 0;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            // The phone always starts at the main menu with local settings.
+            var args = Array.Empty<string>();
+#else
+            var args = Environment.GetCommandLineArgs();
+#endif
+            ParseCommandLine(args, ref seed, ref cliSpeed, ref seekSeconds);
+            _hudVisible = Array.IndexOf(args, "-hideHud") < 0;
 
             if (cliSpeed > 0f)
             {
@@ -148,8 +186,7 @@ namespace Tide
             }
 
             _sound = new TideSound();
-            SetupFrontEnd();
-            var args = Environment.GetCommandLineArgs();
+            SetupFrontEnd(args);
             bool direct = Array.Exists(args, s => s.Equals("-seed", StringComparison.OrdinalIgnoreCase)
                 || s.Equals("-seek", StringComparison.OrdinalIgnoreCase) || s.Equals("-speed", StringComparison.OrdinalIgnoreCase)
                 || s == "-hideHud" || s == "-probe" || s == "-spectate");
@@ -161,6 +198,12 @@ namespace Tide
         {
             if (UpdateFrontEnd() || _battle == null) return;
 
+            if (MobileUI && BackPressed)
+            {
+                if (ShowingResults) ReturnHome();
+                else TogglePause();
+                return;
+            }
             HandleHotkeys();
             if (_page != Page.Match) return;
             if (ShowingResults)
@@ -168,9 +211,10 @@ namespace Tide
                 UpdateReport();
                 return;
             }
-            HandlePointer();
+            if (MobileUI) HandleMobileControls();
+            else HandlePointer();
             if (_page != Page.Match) return;
-            UpdateAim(_pointer, Input.GetMouseButtonDown(0), Input.GetMouseButtonDown(1));
+            UpdateAim(_pointer, PointerDown, !MobileUI && BackPressed);
 
             float rawDt = Time.unscaledDeltaTime;
             if (rawDt < 0f || float.IsNaN(rawDt) || float.IsInfinity(rawDt))
@@ -230,6 +274,7 @@ namespace Tide
 
         private void LateUpdate()
         {
+            SetMatchAwake(_page == Page.Match && _battle != null && !ShowingResults);
             _sound?.Update(_battle, _paused || ShowingResults, _speed);
         }
 
@@ -269,17 +314,20 @@ namespace Tide
                     if (ShowingResults)
                     {
                         _results.Draw(_battle, _resultsElapsed);
-                        if (_page == Page.Match && _hudVisible) DrawReportActions();
+                        if (_page == Page.Match && (_hudVisible || MobileUI)) DrawReportActions();
                     }
                     else if (_page == Page.Match)
                     {
-                        if (_hudVisible && _controlsTimer > 0f) DrawControlsStrip();
+                        if (MobileUI) DrawMobileControls();
+                        else if (_hudVisible && _controlsTimer > 0f) DrawControlsStrip();
                     }
                 }
                 DrawFrontEnd(scale, offX, offY);
                 if (!_muted && _music > 0 && _sound != null && _page != Page.Lab)
                     DrawNowPlaying(scale, offX, offY, _sound.Music.Title, _sound.Music.NoticeAge);
+#if UNITY_STANDALONE
                 PlayCheck.draws++;
+#endif
             }
             finally
             {
@@ -290,7 +338,13 @@ namespace Tide
 
         private void OnDestroy()
         {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (!_exitRequested) SetAndroidBack(false);
+#endif
+            SetMatchAwake(false);
+            EndVolumeDrag();
             DisposeSession();
+            _meterSprites?.Dispose();
             DisposeFrontEnd();
 
             if (_sound != null)
@@ -299,7 +353,7 @@ namespace Tide
                 _sound = null;
             }
 
-            DestroyAsset(ref _font);
+            if (_ownsUiFont) DestroyAsset(ref _font);
             DestroyAsset(ref _pixelTex);
             DestroyAsset(ref _stripBgTex);
             DestroyAsset(ref _stripBorderTex);
@@ -319,6 +373,7 @@ namespace Tide
             _hasLastMouse = false;
             _controlsTimer = 0;
             _focusTarget = -1;
+            _restoreHintUntil = 0;
 
             _seed = seed > 0 ? seed : GeneratePositiveSeed();
             Debug.Log($"Tide seed={_seed} speed={_speed} seek={seekSeconds}");
@@ -347,7 +402,7 @@ namespace Tide
             if (_arena == null) _arena = new ArenaView();
             if (_pinView == null) _pinView = new PinView(_font);
             ApplyParticleLevel();
-            if (_results == null) _results = new Results();
+            if (_results == null) _results = new Results(MobileUI ? _font : null);
 
             if (_sound != null)
             {
@@ -794,11 +849,19 @@ namespace Tide
             _btnRects[BtnMenu] = new Rect(x, y, 50f, h);
         }
 
+        private bool _ownsUiFont;
+
         private void BuildUiResources()
         {
-            _font = Font.CreateDynamicFontFromOSFont(
-                new[] { "Microsoft YaHei", "Microsoft YaHei UI", "SimHei", "DengXian", "Arial" },
-                12);
+            // System CJK coverage depends on the phone vendor and locale.
+            if (MobileUI) _font = Resources.Load<Font>("StarTideSC");
+            if (!_font)
+            {
+                _font = Font.CreateDynamicFontFromOSFont(
+                    new[] { "Microsoft YaHei", "Microsoft YaHei UI", "SimHei", "DengXian", "Noto Sans CJK SC", "Arial" },
+                    12);
+                _ownsUiFont = true;
+            }
 
             _pixelTex = MakeSolidTexture(Color.white);
             _stripBgTex = MakeRoundedRectTexture(24, 24, 8f, false);
@@ -880,16 +943,14 @@ namespace Tide
 
         private static void ComputeViewport(out float scale, out float offX, out float offY)
         {
-            float sw = Screen.width;
-            float sh = Screen.height;
-            scale = Mathf.Min(sw / RefW, sh / RefH);
-            offX = (sw - RefW * scale) * 0.5f;
-            offY = (sh - RefH * scale) * 0.5f;
+            Rect area = PlayArea();
+            scale = Mathf.Min(area.width / RefW, area.height / RefH);
+            offX = area.x + (area.width - RefW * scale) * 0.5f;
+            offY = area.y + (area.height - RefH * scale) * 0.5f;
         }
 
-        private static void ParseCommandLine(ref int seed, ref float speed, ref float seekSeconds)
+        private static void ParseCommandLine(string[] args, ref int seed, ref float speed, ref float seekSeconds)
         {
-            string[] args = Environment.GetCommandLineArgs();
             for (int i = 0; i < args.Length; i++)
             {
                 string arg = args[i];

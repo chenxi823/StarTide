@@ -81,7 +81,7 @@ namespace Tide
         private double _grandTotal;
         private bool _disposed;
 
-        public Results()
+        public Results(Font sharedFont = null)
         {
             _bgTex = BuildStarBgTex(852, 480);
             _bubbleTex = new Texture2D[4];
@@ -99,14 +99,16 @@ namespace Tide
             _whiteTex.SetPixel(0, 0, Color.white);
             _whiteTex.Apply(false, true);
 
-            Shader sh = Shader.Find("Hidden/Internal-Colored");
-            if (sh != null)
+            // Use an explicit player resource and canvas transform. On GLES
+            // the old implicit GL transform could leave only the GUI dots.
+            var shader = Resources.Load<Shader>("GuiSprites");
+            if (shader && shader.isSupported)
+                _glMat = new Material(shader) { mainTexture = _whiteTex, hideFlags = HideFlags.HideAndDontSave };
+
+            if (sharedFont)
             {
-                _glMat = new Material(sh) { hideFlags = HideFlags.HideAndDontSave };
-                _glMat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
-                _glMat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
-                _glMat.SetInt("_Cull", (int)UnityEngine.Rendering.CullMode.Off);
-                _glMat.SetInt("_ZWrite", 0);
+                _font = sharedFont;
+                return;
             }
 
             try
@@ -272,6 +274,7 @@ namespace Tide
 
             const float RadarY = 247f;
             const float RadarR = 55f;
+            if (_glMat) GuiSprites.SetViewport(_glMat, baseM);
 
             for (int t = 0; t < 4; t++)
             {
@@ -318,13 +321,11 @@ namespace Tide
             Color main = TeamMain[team];
             Color light = TeamLight[team];
 
-            if (_glMat != null)
+            if (_glMat && _glMat.SetPass(0))
             {
-                _glMat.SetPass(0);
-                // OnGUI already applies the viewport transform to these GL vertices.
-
                 // Concentric grid rings.
                 GL.Begin(GL.LINES);
+                GL.TexCoord2(.5f, .5f);
                 for (int ring = 1; ring <= 3; ring++)
                 {
                     float rr = R * (ring / 3f);
@@ -348,6 +349,7 @@ namespace Tide
 
                 // Filled team polygon.
                 GL.Begin(GL.TRIANGLES);
+                GL.TexCoord2(.5f, .5f);
                 Color centerCol = new Color(main.r, main.g, main.b, 0.18f * alpha);
                 Color edgeCol = new Color(main.r, main.g, main.b, 0.36f * alpha);
                 for (int k = 0; k < RadarDirs.Length; k++)
@@ -365,6 +367,7 @@ namespace Tide
 
                 // Glowing team polygon border.
                 GL.Begin(GL.LINES);
+                GL.TexCoord2(.5f, .5f);
                 GL.Color(new Color(light.r, light.g, light.b, 0.92f * alpha));
                 for (int k = 0; k < RadarDirs.Length; k++)
                 {
